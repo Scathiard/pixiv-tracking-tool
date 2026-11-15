@@ -51,8 +51,7 @@ const editingScope = ref<SavedScope | 'new' | null>(null)
 const deletingScope = ref<SavedScope | null>(null)
 const selectedScope = computed(() => {
   const id = new URLSearchParams(scope.value).get('scope_id')
-  const item = id && scopes.value.find(entry => entry.id === id)
-  return item && scopeQuery(scopeFilters(scope.value)) === scopeQuery(item.filters) ? item : undefined
+  return id ? scopes.value.find(entry => entry.id === id) : undefined
 })
 const editorQuery = computed(() => editingScope.value && editingScope.value !== 'new'
   ? scopeQuery(editingScope.value.filters) : scope.value)
@@ -1003,10 +1002,10 @@ function updated() { queueCatalogueUpdate() }
     </template>
     <ArtistsView v-else-if="section === 'artists'" :inert="mobileMenuOpen ? true : undefined" :artist-id="artistId" :navigation-artist-id="originArtistId" :navigation-pending="pending" :navigation-error="error" @retry-navigation="retryNavigation" @works="artistWorks" @work="artistWork" @message="message" @task-queued="taskPanel?.showTask($event)" />
     <SettingsView v-else :inert="mobileMenuOpen ? true : undefined" :gallery-mode="continuous ? 'scroll' : String(pageSize)" @gallery-mode="changePageSize" @task="task" @theme="chooseTheme" @message="message" />
-    <FilterPanel v-if="filterOpen" :key="editingScope && editingScope !== 'new' ? editingScope.id : editingScope || scope"
+    <Teleport to="body"><Transition name="filter-drawer"><FilterPanel v-if="filterOpen" :key="editingScope && editingScope !== 'new' ? editingScope.id : editingScope || scope"
       :query="editorQuery" :scope-name="editingScope === 'new' ? '' : editingScope?.name" :save-scope="saveScope"
       :can-move-up="editorIndex > 0" :can-move-down="editorIndex >= 0 && editorIndex < scopes.length - 1"
-      @move="moveScope" @apply="filter" @close="filterOpen = false" />
+      @move="moveScope" @apply="filter" @close="filterOpen = false" /></Transition></Teleport>
     <div v-if="notification" class="toast" :class="{error: notificationError}" :role="notificationError ? 'alert' : 'status'">{{ notification }}<button @click="notification = ''" aria-label="关闭提示"><Icon name="close" /></button></div>
   </div>
   <ZoomView v-if="zoomPage" :page="zoomPage" @close="zoomPage = null" />

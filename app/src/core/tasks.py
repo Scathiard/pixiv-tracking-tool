@@ -779,6 +779,8 @@ class TaskQueue:
                         self.maintenance_error = type(exc).__name__
                     finally:
                         self._maintenance_lock.release()
+                if self.database.reads.active["frontend"] > 0 or self.database.reads.pending["frontend"] > 0:
+                    self._stop.wait(0.06)
                 if self._step(lane):
                     continue
                 # New submissions and dependency settlements wake every lane.
@@ -1159,8 +1161,9 @@ class TaskQueue:
                     self._planning.discard(claim[1])
             return True
         _, operation_id, item, resource, dependency_failed = claim
+        settled = False
         try:
-            self._execute_item(operation_id, item, dependency_failed, progress_prepared=True)
+            settled = bool(self._execute_item(operation_id, item, dependency_failed, progress_prepared=True))
         except LocalReadError as exc:
             _task_event("task.item_deferred", operation_id, item.id, reason=type(exc).__name__,
                 expected_delay_seconds=0.2, refund_attempt=True)
@@ -1169,8 +1172,9 @@ class TaskQueue:
             with self._scheduler_lock:
                 self._resources.difference_update(resource)
                 self._checking.discard(operation_id)
-            with self.database.write() as session:
-                self._finalize(session, [operation_id])
+            if not settled:
+                with self.database.write() as session:
+                    self._finalize(session, [operation_id])
             self._wake.set()
         return True
 
@@ -1508,9 +1512,12 @@ class TaskQueue:
             operation.result = {**{k: v for k, v in operation.result.items() if k != "current_item"}, "current_items": current_items, "phase_snapshots": snapshots}
             if current_items:
                 operation.result = {**operation.result, "current_item": next(iter(current_items.values()))}
+            if done >= total and operation.result.get("planning_complete") is not False:
+                self._finalize(session, [operation_id])
         _task_event("task.item_settled", operation_id, item.id, old_state=previous_state,
             new_state=result.state, lane=self._lane(item), phase=item.phase, attempts=item.attempts,
             requests_sent=context.requests_sent)
+        return True
 
     def _defer_plan(self, operation_id, seconds, message, *, retry_attempts=None):
         with self.database.write() as session:
@@ -1754,7 +1761,7 @@ class TaskQueue:
             operation.needs_attention = False
 
     def snapshot(self, *, watch_ids=()):
-        generation = self.database.reads.generation
+        generation = (self.database.reads.generation, getattr(self.database, "_write_generation", 0))
         watched = tuple(dict.fromkeys(watch_ids))
         with self.database.read() as session:
             key = (generation, session.info.get('read_projection_generation'), watched)
@@ -1770,7 +1777,7 @@ class TaskQueue:
             from copy import deepcopy
             stored = deepcopy(cached)
             def publish():
-                if self.database.reads.generation == generation:
+                if (self.database.reads.generation, getattr(self.database, "_write_generation", 0)) == generation:
                     self._snapshot_data.put(key, stored)
             cache_after_read(publish)
         response, running_items, stored_phases = cached

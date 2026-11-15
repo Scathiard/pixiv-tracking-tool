@@ -208,6 +208,18 @@ class ArchiveHandler:
                 bump_catalogue_revision(session)
 
     def _clear_remote_attention_if_complete(self, work_id):
+        with self.database.read() as session:
+            setting = session.get(ApplicationState, f"maintenance_work:{work_id}")
+            if setting is None or not isinstance(setting.value, dict):
+                return
+            remote = setting.value.get("tracks", {}).get("remote")
+            if not (remote and remote.get("status") in ("attention", "waiting") and
+                    remote.get("failure_code") != "work_metadata_conflict"):
+                return
+            missing = session.scalar(select(Asset.id).where(Asset.work_id == work_id,
+                Asset.state.in_(("missing", "failed", "invalid", "mismatch", "source_changed"))).limit(1))
+            if missing:
+                return
         with self.database.write() as session:
             missing = session.scalar(select(Asset.id).where(Asset.work_id == work_id,
                 Asset.state.in_(("missing", "failed", "invalid", "mismatch", "source_changed"))).limit(1))
@@ -599,6 +611,10 @@ class ArchiveHandler:
                     == (asset.byte_size, asset.file_mtime_ns, asset.file_identity)):
                 return True
             verified = verify_media(path, asset.role)
+            if (asset.state == "verified" and asset.error is None and asset.verified_at is not None
+                    and (asset.byte_size, asset.sha256, asset.width, asset.height, asset.file_mtime_ns, asset.file_identity)
+                    == (verified.byte_size, verified.sha256, verified.width, verified.height, stat.st_mtime_ns, stat.st_ino)):
+                return True
             with self.database.write() as session:
                 stored = session.get(Asset, asset.id)
                 if stored is None:
@@ -630,43 +646,62 @@ class ArchiveHandler:
             return False
 
     def _plan_work(self, work_id, parameters, context):
-        with self.database.write() as session:
-            stored_work = session.get(Work, work_id)
+        needs_write = True
+        with self.database.read() as session:
+            stored_work = session.scalar(select(Work).options(selectinload(Work.assets)).where(Work.id == work_id))
             if stored_work is None:
                 raise SuppressedWork()
             intent = session.get(ArchiveIntent, stored_work.pixiv_illust_id)
             if intent is None or intent.mode != "keep":
                 raise SuppressedWork()
-            legacy_changed = bool([self._retain_legacy_source_update(session, asset) for asset in stored_work.assets if asset.state == "source_changed"])
-            work_revision = ensure_legacy_revision(session, stored_work)
+            work_revision = latest_revision(session, work_id)
             updates = (stored_work.source_metadata or {}).get("source_updates", {})
-            if updates and work_revision.type != "ugoira" and self.kind not in ("verify", "thumbnails"):
-                snapshot = {key: getattr(work_revision, key) for key in (
-                    "title", "caption", "caption_state", "type", "page_count", "tags")}
-                source = {**work_revision.source_metadata, "source_updates": {}}
-                urls = [dict(url) for url in source.get("urls", [])]
-                while len(urls) < work_revision.page_count:
-                    urls.append({})
-                for entry, asset in asset_entries(session, work_revision):
-                    update = updates.get(asset.id)
-                    if entry.role == "image" and update:
-                        urls[entry.page_index]["original"] = update.get("requested_url") or asset.source_url or ""
-                source["urls"] = urls
-                snapshot["source_metadata"] = source
-                work_revision, _ = observe_revision(session, stored_work, snapshot, compare_content=True)
-                stored_work.source_metadata = {**work_revision.source_metadata, "source_updates": {}}
-            stored_work = project_revision(stored_work, work_revision)
-            known = {(entry.role, entry.page_index) for entry in session.scalars(select(RevisionAsset).where(RevisionAsset.revision_id == work_revision.id))}
-            roles = [("ugoira_zip", 0), ("ugoira_timing", 0)] if stored_work.type == "ugoira" else [("image", index) for index in range(stored_work.page_count)]
-            added = False
-            urls = (stored_work.source_metadata or {}).get("urls", [])
-            for role, index in roles:
-                if (role, index) not in known:
-                    missing_asset = Asset(work_id=work_id, revision_id=work_revision.id, role=role, page_index=index, state="missing", source_url=urls[index].get("original") if role == "image" and index < len(urls) else None)
-                    session.add(missing_asset); bind_asset(session, work_revision, missing_asset)
-                    added = True
-            if added or legacy_changed:
-                bump_catalogue_revision(session)
+            if (work_revision is not None
+                    and not any(asset.state == "source_changed" for asset in stored_work.assets)
+                    and not (updates and work_revision.type != "ugoira" and self.kind not in ("verify", "thumbnails"))):
+                projected = project_revision(stored_work, work_revision)
+                known = {(entry.role, entry.page_index) for entry in session.scalars(select(RevisionAsset).where(RevisionAsset.revision_id == work_revision.id))}
+                roles = [("ugoira_zip", 0), ("ugoira_timing", 0)] if projected.type == "ugoira" else [("image", index) for index in range(projected.page_count)]
+                if all((role, index) in known for role, index in roles):
+                    needs_write = False
+        if needs_write:
+            with self.database.write() as session:
+                stored_work = session.get(Work, work_id)
+                if stored_work is None:
+                    raise SuppressedWork()
+                intent = session.get(ArchiveIntent, stored_work.pixiv_illust_id)
+                if intent is None or intent.mode != "keep":
+                    raise SuppressedWork()
+                legacy_changed = bool([self._retain_legacy_source_update(session, asset) for asset in stored_work.assets if asset.state == "source_changed"])
+                work_revision = ensure_legacy_revision(session, stored_work)
+                updates = (stored_work.source_metadata or {}).get("source_updates", {})
+                if updates and work_revision.type != "ugoira" and self.kind not in ("verify", "thumbnails"):
+                    snapshot = {key: getattr(work_revision, key) for key in (
+                        "title", "caption", "caption_state", "type", "page_count", "tags")}
+                    source = {**work_revision.source_metadata, "source_updates": {}}
+                    urls = [dict(url) for url in source.get("urls", [])]
+                    while len(urls) < work_revision.page_count:
+                        urls.append({})
+                    for entry, asset in asset_entries(session, work_revision):
+                        update = updates.get(asset.id)
+                        if entry.role == "image" and update:
+                            urls[entry.page_index]["original"] = update.get("requested_url") or asset.source_url or ""
+                    source["urls"] = urls
+                    snapshot["source_metadata"] = source
+                    work_revision, _ = observe_revision(session, stored_work, snapshot, compare_content=True)
+                    stored_work.source_metadata = {**work_revision.source_metadata, "source_updates": {}}
+                stored_work = project_revision(stored_work, work_revision)
+                known = {(entry.role, entry.page_index) for entry in session.scalars(select(RevisionAsset).where(RevisionAsset.revision_id == work_revision.id))}
+                roles = [("ugoira_zip", 0), ("ugoira_timing", 0)] if stored_work.type == "ugoira" else [("image", index) for index in range(stored_work.page_count)]
+                added = False
+                urls = (stored_work.source_metadata or {}).get("urls", [])
+                for role, index in roles:
+                    if (role, index) not in known:
+                        missing_asset = Asset(work_id=work_id, revision_id=work_revision.id, role=role, page_index=index, state="missing", source_url=urls[index].get("original") if role == "image" and index < len(urls) else None)
+                        session.add(missing_asset); bind_asset(session, work_revision, missing_asset)
+                        added = True
+                if added or legacy_changed:
+                    bump_catalogue_revision(session)
         with self.database.read() as session:
             work = session.scalar(select(Work).options(selectinload(Work.assets), selectinload(Work.artist)).where(Work.id == work_id))
             intent = session.get(ArchiveIntent, work.pixiv_illust_id)
@@ -875,6 +910,8 @@ class ArchiveHandler:
     def _verify_pair(self, work_id, revision_id=None):
         with self.database.read() as session:
             assets = {asset.role: asset for asset in session.scalars(self._assets_statement(session, work_id, revision_id))}
+            work = session.get(Work, work_id)
+            needs_clear = bool(work and (work.source_metadata or {}).get("original_backfill_requires_selection"))
         if any(role not in assets or assets[role].state != "verified" for role in ("ugoira_zip", "ugoira_timing")):
             raise InvalidMedia("缺少已核验的动图原包或播放时序")
         try:
@@ -887,9 +924,10 @@ class ArchiveHandler:
                     stored.state, stored.error = "mismatch", exc.user_message
                     refresh_for_record(session, stored)
             raise
-        with self.database.write() as session:
-            work = session.get(Work, work_id)
-            work.source_metadata = {**work.source_metadata, "original_backfill_requires_selection": False}
+        if needs_clear:
+            with self.database.write() as session:
+                work = session.get(Work, work_id)
+                work.source_metadata = {**work.source_metadata, "original_backfill_requires_selection": False}
 
     def _source_version(self, record):
         with self.database.read() as session:
@@ -946,6 +984,10 @@ class ArchiveHandler:
                     (stat.st_size, stat.st_mtime_ns, stat.st_ino) == (record.byte_size, record.file_mtime_ns, record.file_identity)):
                 return True
             verified = verify_media(path, role)
+            if (record.state == "verified" and record.error is None and record.verified_at is not None
+                    and (record.byte_size, record.sha256, record.width, record.height, record.file_mtime_ns, record.file_identity)
+                    == (verified.byte_size, verified.sha256, verified.width, verified.height, stat.st_mtime_ns, stat.st_ino)):
+                return True
             with self.database.write() as session:
                 stored = session.get(Derivative, record.id)
                 if stored is None:

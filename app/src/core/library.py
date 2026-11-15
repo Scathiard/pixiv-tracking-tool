@@ -583,6 +583,71 @@ class Library:
         return current
 
     @staticmethod
+    def _order_projection_applicable(filters):
+        return (not filters.show_hidden and not filters.recent and not filters.q.strip()
+                and filters.posted_after is None and filters.posted_before is None)
+
+    @staticmethod
+    def _order_projection_query(filters, ceiling):
+        if filters.sort in ("rating_desc", "rating_asc"):
+            key_expr = "printf('%d:%s', coalesce((SELECT p.rating FROM local_preferences p WHERE p.work_id=o.work_id), 0), o.order_key)"
+        elif filters.sort == "title":
+            key_expr = "o.title_key"
+        elif filters.sort == "added":
+            key_expr = "o.added_key"
+        else:
+            key_expr = "o.order_key"
+        predicates, args = ["o.visible=1", "o.work_id<=?"], [ceiling]
+        if filters.artist_ids is not None:
+            if not filters.artist_ids:
+                predicates.append("0=1")
+            else:
+                marks = ",".join("?" for _ in filters.artist_ids)
+                predicates.append(f"o.artist_id IN ({marks})")
+                args.extend(filters.artist_ids)
+        if filters.artist_ids_exclude:
+            marks = ",".join("?" for _ in filters.artist_ids_exclude)
+            predicates.append(f"o.artist_id NOT IN ({marks})")
+            args.extend(filters.artist_ids_exclude)
+        if filters.types is not None:
+            if not filters.types:
+                predicates.append("0=1")
+            else:
+                marks = ",".join("?" for _ in filters.types)
+                predicates.append(f"o.work_type IN ({marks})")
+                args.extend(filters.types)
+        if filters.favorites:
+            predicates.append("o.favorite=1")
+        if filters.ratings is not None:
+            if not filters.ratings:
+                predicates.append("0=1")
+            else:
+                clauses = []
+                if 0 in filters.ratings:
+                    clauses.append("o.work_id NOT IN (SELECT work_id FROM local_preferences WHERE rating > 0)")
+                positive = tuple(r for r in filters.ratings if r > 0)
+                if positive:
+                    marks = ",".join("?" for _ in positive)
+                    clauses.append(f"o.work_id IN (SELECT work_id FROM local_preferences WHERE rating IN ({marks}))")
+                    args.extend(positive)
+                predicates.append("(" + " OR ".join(clauses) + ")" if clauses else "0=1")
+        if filters.tags is not None:
+            if not filters.tags:
+                predicates.append("0=1")
+            else:
+                marks = ",".join("?" for _ in filters.tags)
+                predicates.append(f"o.work_id IN (SELECT work_id FROM work_tags WHERE tag IN ({marks}))")
+                args.extend(filters.tags)
+        if filters.tags_exclude is not None:
+            if not filters.tags_exclude:
+                predicates.append("EXISTS (SELECT 1 FROM work_tags wt WHERE wt.work_id=o.work_id)")
+            else:
+                marks = ",".join("?" for _ in filters.tags_exclude)
+                predicates.append(f"EXISTS (SELECT 1 FROM work_tags wt WHERE wt.work_id=o.work_id AND wt.tag NOT IN ({marks}))")
+                args.extend(filters.tags_exclude)
+        return key_expr, predicates, args
+
+    @staticmethod
     def _seek_key(filters):
         if filters.sort in ("rating_desc", "rating_asc"):
             return func.printf("%d:%s", Library._rating_score(), func.coalesce(cast(Work.posted_at, String), ""))
@@ -642,6 +707,16 @@ class Library:
                     rows += session.connection().exec_driver_sql(sql +
                         f" AND {column} {strict} ?" + suffix,
                         (*args, boundary[1], limit - len(rows))).all()
+        elif self._order_projection_applicable(filters):
+            key_expr, predicates, args = self._order_projection_query(filters, ceiling)
+            if boundary is not None:
+                predicates.append(f"({key_expr}, o.work_id) {comparison} (?, ?)")
+                args.extend((boundary[1], boundary[0]))
+            order = "ASC" if query_ascending else "DESC"
+            sql = (f"SELECT o.work_id, {key_expr} AS seek_key FROM read_work_order o WHERE "
+                   + " AND ".join(predicates)
+                   + f" ORDER BY seek_key {order}, o.work_id {order} LIMIT ?")
+            rows = session.connection().exec_driver_sql(sql, (*args, limit)).all()
         else:
             from sqlalchemy import tuple_
             key = self._seek_key(filters)
@@ -664,6 +739,16 @@ class Library:
             if (scope.startswith("artist:") and row[3] != int(scope[7:])
                     or scope.startswith("type:") and row[4] != scope[5:]
                     or scope == "favorite" and not row[5]):
+                raise KeyError(work_id)
+            return (row[0], row[1])
+        if self._order_projection_applicable(filters):
+            key_expr, predicates, args = self._order_projection_query(filters, ceiling)
+            predicates.append("o.work_id=?")
+            args.append(work_id)
+            row = session.connection().exec_driver_sql(
+                f"SELECT o.work_id, {key_expr} FROM read_work_order o WHERE " + " AND ".join(predicates),
+                tuple(args)).first()
+            if row is None:
                 raise KeyError(work_id)
             return (row[0], row[1])
         row = session.execute(self._statement(filters, ceiling).with_only_columns(
@@ -949,7 +1034,7 @@ class Library:
 
     def _reading_manifest(self, session, filters, ceiling):
         ceiling = ceiling if ceiling is not None else session.scalar(select(func.max(Work.id))) or 0
-        if self._fast_scope(filters) is not None:
+        if self._fast_scope(filters) is not None or self._order_projection_applicable(filters):
             # Preserve the session's sequential contract without following
             # the sort index back to every wide source Work row.
             ordered_ids, boundary = [], None

@@ -692,6 +692,14 @@ def maintain_projections(session):
                         "source_artist", "display_work", "display_revision", "card_work", "card_artist"}:
         session.info['catalogue_data_changed'] = True
     if "generation" in entities and 'catalogue_change_generation' in session.info:
+        if session.info.get("bookmark_only_write") and set(entities) <= {"work", "generation", "card_work"}:
+            old_gen = session.info['catalogue_change_generation']
+            connection.exec_driver_sql(
+                "UPDATE application_state SET value=json_set(value,'$.generation',?) "
+                "WHERE key='cache:tag_counts_v1' AND json_extract(value,'$.generation')=?",
+                (old_gen + 1, old_gen),
+            )
+            session.info['tag_counts_preserved'] = True
         # Keep the original captured identities before task/artist expansion.
         # An artist-name-only change intentionally sends an empty work set:
         # complex filters still need to discard the previous generation.
@@ -844,7 +852,19 @@ def verify_projections(session):
 
 _HISTORY_WINNER_LOCK = __import__('threading').Lock()
 _HISTORY_WINNER_KEY = None
+_HISTORY_WINNER_EPOCH = 0
 _HISTORY_WINNER_MAP = {}
+
+
+def invalidate_history_winners(work_ids=None):
+    global _HISTORY_WINNER_EPOCH, _HISTORY_WINNER_MAP
+    with _HISTORY_WINNER_LOCK:
+        if work_ids is None:
+            _HISTORY_WINNER_EPOCH += 1
+            _HISTORY_WINNER_MAP = {}
+        else:
+            for work_id in work_ids:
+                _HISTORY_WINNER_MAP.pop(work_id, None)
 
 
 def _cached_task_winners(session, connection, selected, history_ids):
@@ -853,17 +873,18 @@ def _cached_task_winners(session, connection, selected, history_ids):
     pending = [work_id for work_id in selected if work_id in history_ids and work_id not in active]
     if not pending:
         return active
-    key = (id(session.bind), session.info.get('read_projection_generation'), tasks._TASK_PROJECTION_GENERATION)
+    key = id(session.bind)
     with _HISTORY_WINNER_LOCK:
         if _HISTORY_WINNER_KEY != key:
             _HISTORY_WINNER_KEY = key
             _HISTORY_WINNER_MAP = {}
+        epoch = _HISTORY_WINNER_EPOCH
         cached = {work_id: _HISTORY_WINNER_MAP[work_id] for work_id in pending if work_id in _HISTORY_WINNER_MAP}
     uncached = [work_id for work_id in pending if work_id not in cached]
     if uncached:
         fetched = tasks._read_winners(connection, uncached, active_only=False)
         with _HISTORY_WINNER_LOCK:
-            if _HISTORY_WINNER_KEY == key:
+            if _HISTORY_WINNER_KEY == key and _HISTORY_WINNER_EPOCH == epoch:
                 for work_id in uncached:
                     _HISTORY_WINNER_MAP[work_id] = fetched.get(work_id)
         for work_id in uncached:

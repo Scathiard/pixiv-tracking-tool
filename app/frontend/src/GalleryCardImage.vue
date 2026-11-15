@@ -19,14 +19,20 @@ const props = defineProps<{
 const host = ref<HTMLElement | null>(null), image = ref<HTMLImageElement | null>(null), staticImage = ref<HTMLImageElement | null>(null)
 const visible = ref(false)
 const foreground = ref(document.visibilityState === 'visible')
-const active = computed(() => visible.value && foreground.value && (!props.animation || !props.suspended))
 // Keep only already-started lightweight previews in the bounded virtual window.
 // Scroll/brief exit masks paint; changing src would restart the browser's animation.
 const retainedPreview = ref<string | null>(null)
+const animationLoaded = ref(false)
+const active = computed(() => visible.value && foreground.value && (
+  !props.animation || !props.suspended || (retainedPreview.value !== null && retainedPreview.value === props.preview)
+))
 watch([active, foreground, () => props.preview, () => props.animation], () => {
-  if (!foreground.value || !props.animation || retainedPreview.value !== props.preview) retainedPreview.value = null
+  if (!foreground.value || !props.animation || retainedPreview.value !== props.preview) {
+    retainedPreview.value = null
+    animationLoaded.value = false
+  }
   if (active.value && props.animation && props.preview) retainedPreview.value = props.preview
-})
+}, {immediate: true})
 const thumbnailFailed = ref(false), previewFailed = ref(false)
 let observer: IntersectionObserver | null = null
 let previewFailedAt = 0, retryTimer = 0, pendingMediaUpdate = false
@@ -78,8 +84,15 @@ watch(() => props.recovery?.status, (status, previous) => {
 })
 const source = computed(() => galleryMediaSource(props, active.value || !!(foreground.value && props.animation && retainedPreview.value && retainedPreview.value === props.preview), thumbnailFailed.value, previewFailed.value))
 const animationMasked = computed(() => source.value?.kind === 'animation' && !active.value)
+const backdropStyle = computed(() => {
+  const showBackdrop = (animationMasked.value || (source.value?.kind === 'animation' && !animationLoaded.value)) && !!props.thumbnail && !thumbnailFailed.value
+  return showBackdrop && props.thumbnail
+    ? {backgroundImage: `url("${props.thumbnail.replace(/"/g, '\\"')}")`, backgroundSize: 'cover', backgroundPosition: 'center'}
+    : undefined
+})
 let observation: ReturnType<typeof mediaObservation>, staticObservation: ReturnType<typeof mediaObservation>
 watch(() => source.value ? source.value.kind + source.value.url : null, () => {
+  if (source.value?.kind !== 'animation') animationLoaded.value = false
   observation?.cancel(foreground.value ? 'navigation' : 'hidden')
   observation = mediaObservation(source.value?.url)
 }, {immediate: true})
@@ -103,10 +116,14 @@ function failed(event: Event) {
 }
 function loaded(event: Event) {
   if (event.currentTarget !== image.value && event.currentTarget !== staticImage.value) return
-  const observed = event.currentTarget === image.value ? observation : staticObservation
-  observed?.loaded(event.currentTarget as HTMLImageElement); observed?.decoded('unsupported')
-  if ((event.currentTarget as HTMLImageElement).dataset.mediaSource === 'thumbnail') thumbnailFailures = 0
-  else previewFailures = 0
+  const target = event.currentTarget as HTMLImageElement
+  const observed = target === image.value ? observation : staticObservation
+  observed?.loaded(target); observed?.decoded('unsupported')
+  if (target.dataset.mediaSource === 'thumbnail') thumbnailFailures = 0
+  else {
+    previewFailures = 0
+    if (target.dataset.mediaSource === 'animation') animationLoaded.value = true
+  }
 }
 function visibilityChanged() { foreground.value = document.visibilityState === 'visible' }
 watch(foreground, value => {
@@ -132,11 +149,11 @@ onBeforeUnmount(() => { observation?.cancel('unmounted'); staticObservation?.can
 </script>
 
 <template>
-  <div ref="host" class="media-image media-thumbnail" :class="{'animation-masked': animationMasked}">
+  <div ref="host" class="media-image media-thumbnail" :class="{'animation-masked': animationMasked}" :style="backdropStyle">
     <img v-if="source" :key="source.kind + source.url" ref="image" :src="source.url" :alt="label"
-      :data-media-source="source.kind" draggable="false" decoding="async" loading="lazy" @error="failed" @load="loaded">
+      :data-media-source="source.kind" draggable="false" decoding="async" @error="failed" @load="loaded">
     <img v-if="animationMasked && thumbnail && !thumbnailFailed" ref="staticImage" class="animation-static"
-      :src="thumbnail" :alt="label" data-media-source="thumbnail" draggable="false" decoding="async" loading="lazy" @error="failed" @load="loaded">
+      :src="thumbnail" :alt="label" data-media-source="thumbnail" draggable="false" decoding="async" @error="failed" @load="loaded">
     <div v-if="!source || (animationMasked && (!thumbnail || thumbnailFailed))" class="media-placeholder"><span>{{ placeholder.label }}</span><span v-if="placeholder.reason" class="placeholder-reason">{{ placeholder.reason }}</span></div>
   </div>
 </template>

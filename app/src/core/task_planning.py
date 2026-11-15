@@ -140,8 +140,6 @@ def plan_batch(handler, parameters, context, cursor):
                 if isinstance(exc, LocalReadError) or safe_failure(exc).get("retryable"):
                     raise
                 specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(exc), "work_id": work_id}, "checking", "works"))
-        with handler.database.write() as session:
-            context.queue.materialize_in_transaction(session, context.operation_id, specs)
         cursor["work_after"] = work_id
     cursor["work_done"] = cursor.get("work_done", 0) + len(ids[:WORK_BATCH])
     context.report("inventory", cursor["work_done"], None, "works", "正在分批整理作品清单")

@@ -145,7 +145,7 @@ function poll(id: number, operationId: string, attempt = 0) {
       if (pollFlights.get(id) === controller) pollFlights.delete(id)
       if (retry && !controller.signal.aborted) poll(id, operationId, attempt + 1)
     }
-  }, Math.min(9000, 900 + attempt * 700))
+  }, Math.min(5000, 250 + attempt * 450))
   polling.set(id, timer)
 }
 function markUnknown(id: number, error: string, missingReceipt = false) {

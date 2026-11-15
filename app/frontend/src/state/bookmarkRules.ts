@@ -11,7 +11,7 @@ export function showsBookmarkFact(state: BookmarkFact | undefined): boolean {
   return state?.value === true && state.status === 'confirmed'
 }
 export function nextBookmarkIntent(state: BookmarkFact | undefined): boolean {
-  return state?.value !== true
+  return !showsBookmarkFact(state)
 }
 export function acceptsBookmarkUpdate(previous: VersionedBookmark | undefined, incoming: VersionedBookmark) {
   if (!previous) return true

@@ -17,9 +17,11 @@ TABLES = ('read_task_parent', 'read_task_item_fact', 'read_task_work_parent', 'r
 _TASK_PROJECTION_GENERATION = 0
 
 
-def bump_task_projection_generation():
+def bump_task_projection_generation(work_ids=()):
     global _TASK_PROJECTION_GENERATION
     _TASK_PROJECTION_GENERATION += 1
+    from .projection_maintenance import invalidate_history_winners
+    invalidate_history_winners(None if not work_ids else work_ids)
 
 
 def has_active_local(connection):
@@ -76,7 +78,6 @@ def _refresh_group(connection, operation_id, work_id):
 
 
 def reconcile_item(connection, item_id):
-    bump_task_projection_generation()
     from .projection_maintenance import _DIRECT_SQL, _direct_candidate
     old = connection.exec_driver_sql('SELECT operation_id,work_id FROM read_task_item_fact WHERE item_id=?', (item_id,)).first()
     connection.exec_driver_sql('DELETE FROM read_task_item_fact WHERE item_id=?', (item_id,))
@@ -100,6 +101,8 @@ def reconcile_item(connection, item_id):
     for operation_id, work_id in groups:
         if work_id is not None:
             _refresh_group(connection, operation_id, work_id)
+    affected = {work_id for _, work_id in groups if work_id is not None}
+    bump_task_projection_generation(None if any(work_id is None for _, work_id in groups) else affected)
     return set()
 
 

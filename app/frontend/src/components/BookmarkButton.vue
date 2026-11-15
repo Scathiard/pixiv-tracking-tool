@@ -11,7 +11,7 @@ const visual = computed(() => bookmarkVisual(state.value))
 const confirmedAt = computed(() => state.value?.confirmed_at ? new Date(state.value.confirmed_at).toLocaleString('zh-CN') : '')
 const title = computed(() => {
   const current = state.value
-  const action = current?.value === true ? '点击取消 Pixiv 收藏' : '点击收藏到 Pixiv'
+  const action = visual.value.on ? '点击取消 Pixiv 收藏' : '点击收藏到 Pixiv'
   const status = visual.value.syncing ? '正在同步 Pixiv 收藏状态，仍可点击提交操作' :
     visual.value.failed ? current?.error || '收藏操作失败，请重试' :
     !visual.value.known ? current?.error || '收藏状态待核对' : current?.value ? '主站已确认收藏' : '主站已确认未收藏'
@@ -26,4 +26,4 @@ async function click() {
   catch (failure) { emit('message', failure instanceof Error ? failure.message : '收藏操作失败，请重试', true) }
 }
 </script>
-<template><button type="button" class="bookmark-button" :class="{on: visual.on, syncing: visual.syncing, unverified: visual.unverified, problem: visual.failed}" :title="title" :aria-label="title" :aria-pressed="visual.known ? visual.on : undefined" :aria-busy="visual.syncing" @click.stop="click"><Icon name="heart" /><span v-if="visual.syncing || visual.unverified && !visual.failed" class="bookmark-sync-ring" aria-hidden="true"></span><span v-if="visual.failed" class="bookmark-alert" aria-hidden="true">!</span></button></template>
+<template><button type="button" class="bookmark-button" :class="{on: visual.on, syncing: visual.syncing, unverified: visual.unverified, problem: visual.failed}" :title="title" :aria-label="title" :aria-pressed="visual.known ? visual.on : undefined" :aria-busy="visual.syncing" @click.stop="click"><Icon name="heart" /><span v-if="visual.syncing" class="bookmark-sync-ring" aria-hidden="true"></span><span v-if="visual.failed" class="bookmark-alert" aria-hidden="true">!</span></button></template>

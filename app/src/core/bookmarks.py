@@ -32,9 +32,13 @@ def bookmark_snapshot(bookmark, operation=None, account_id=None, work_id=None,
         not bookmark or operation.version >= bookmark.version) and
         (account_id is None or operation.account_id is None or
          operation.account_id == account_id))
-    status = (operation.status if operation_is_current else
+    preserve_confirmed = bool(operation_is_current and operation.kind == "refresh"
+                              and operation.status == "unconfirmed" and verified and not other_account)
+    status = ("confirmed" if preserve_confirmed else
+              operation.status if operation_is_current else
               "unconfirmed" if other_account else "confirmed" if verified else "idle")
-    error = operation.error if operation_is_current else bookmark.error if bookmark else None
+    error = (None if preserve_confirmed else
+             operation.error if operation_is_current else bookmark.error if bookmark else None)
     if operation_is_current and error == "写入结果不确定，回读未确认":
         action = "收藏" if operation.desired else "取消收藏"
         error = (f"{action}失败；旧记录未保存具体原因" if status == "failed" else
@@ -89,6 +93,7 @@ class BookmarkService:
         self._refresh_executor = None
         self._latest_auto_refresh_work_id = None
         self._auto_refresh_ids = set()
+        self._known_operations = {}
         self._sync_future = None
         self._last_sync = {}
         self._futures = set()
@@ -348,18 +353,21 @@ class BookmarkService:
         with self._lock:
             if self._write_executor is None or not self._accepting:
                 return False
-        with self.database.read() as session:
-            operation = session.get(BookmarkOperation, operation_id)
-            if operation is None or operation.status != "pending":
-                return False
-            work_id = operation.work_id
-            kind = operation.kind
-            if kind == "write" and session.scalar(select(BookmarkOperation.id).where(
-                    BookmarkOperation.work_id == work_id,
-                    BookmarkOperation.kind == "write",
-                    BookmarkOperation.status == "pending",
-                    BookmarkOperation.version < operation.version).limit(1)):
-                return False
+            known = self._known_operations.pop(operation_id, None)
+        work_id, kind = known if known is not None else (None, None)
+        if work_id is None or kind is None or kind == "write":
+            with self.database.read() as session:
+                operation = session.get(BookmarkOperation, operation_id)
+                if operation is None or operation.status != "pending":
+                    return False
+                work_id = operation.work_id
+                kind = operation.kind
+                if kind == "write" and session.scalar(select(BookmarkOperation.id).where(
+                        BookmarkOperation.work_id == work_id,
+                        BookmarkOperation.kind == "write",
+                        BookmarkOperation.status == "pending",
+                        BookmarkOperation.version < operation.version).limit(1)):
+                    return False
         with self._lock:
             if (self._write_executor is None or not self._accepting
                     or operation_id in self._scheduled_ids
@@ -490,11 +498,11 @@ class BookmarkService:
             operation_id = self._enqueue_in_session(session, work_id, desired, request_id, kind, expected_account_id)
             records = self._state_records(session, work_id)
         if operation_id is not None:
-            if automatic:
-                with self._lock:
+            with self._lock:
+                self._known_operations[operation_id] = (work_id, kind)
+                if automatic:
                     self._auto_refresh_ids.add(operation_id)
-            if kind == "write":
-                with self._lock:
+                if kind == "write":
                     self._live_writes.add(operation_id)
             self._schedule(operation_id)
         return self.snapshot(*records, work_id=work_id)
@@ -632,6 +640,7 @@ class BookmarkService:
                 BookmarkOperation.work_id == work_id,
                 BookmarkOperation.status == "pending").limit(1)):
             return False
+        session.info["bookmark_only_write"] = True
         fact.value, fact.account_id, fact.source = value, str(account_id), source
         fact.confirmed_at, fact.error = utcnow(), None
         return True
@@ -698,11 +707,12 @@ class BookmarkService:
         # A fact from another account is never a confirmed starting state.
         needs_read = needs_read or fact is None or fact.account_id != account
         account_context = self._account_context()
-        with self.database.write() as session:
-            item = session.get(BookmarkOperation, operation_id)
-            if item.status != "pending" or self._stopping.is_set():
-                return
-            item.account_id = account
+        if expected_account != account:
+            with self.database.write() as session:
+                item = session.get(BookmarkOperation, operation_id)
+                if item.status != "pending" or self._stopping.is_set():
+                    return
+                item.account_id = account
         if kind == "refresh" or readback_only:
             try:
                 value = self._read_once(operation_id, pixiv_id, account)
@@ -831,6 +841,7 @@ class BookmarkService:
 
     def _record_readback(self, operation_id, value, account, expected_context=None):
         with self.database.write() as session:
+            session.info["bookmark_only_write"] = True
             if expected_context is not None and self._account_context() != expected_context:
                 return
             item = session.get(BookmarkOperation, operation_id)
@@ -842,6 +853,7 @@ class BookmarkService:
 
     def _confirm(self, operation_id, value, account, source="readback", phase="finished", expected_context=None):
         with self.database.write() as session:
+            session.info["bookmark_only_write"] = True
             item = session.get(BookmarkOperation, operation_id)
             fact = session.get(RemoteBookmark, item.work_id)
             if item.status != "pending":
