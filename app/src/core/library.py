@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 import base64
+import gzip
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -1220,7 +1221,7 @@ class Library:
         with self.database.read() as session:
             return list(self._tag_counts(session, filters, ceiling))
 
-    def tag_catalogue(self, filters=LibraryFilter(), *, ceiling=None, json_body=False):
+    def tag_catalogue(self, filters=LibraryFilter(), *, ceiling=None, gzip_json=False):
         """Current local choices and already stored Pixiv translations only."""
         filter_key = self.tag_catalogue_key(filters, ceiling)
         generation = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
@@ -1234,7 +1235,7 @@ class Library:
             # Read readiness and external schema/dirty checks remain per-call.
             cached = cache.get(key) if filter_key is not None else None
             if cached is not None:
-                return cached if json_body else json.loads(cached)
+                return cached if gzip_json else json.loads(gzip.decompress(cached))
             session.info['catalogue_data_generation'] = generation
             try:
                 result = self._tag_catalogue_data_read(session, filters, ceiling, generation=generation)
@@ -1246,8 +1247,9 @@ class Library:
         if budget is not None:
             budget.checkpoint()
         body = None
-        if filter_key is not None or json_body:
-            body = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        if filter_key is not None or gzip_json:
+            raw = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            body = gzip.compress(raw, compresslevel=5, mtime=0)
         def publish():
             current_gen = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
             if current_gen == generation:
@@ -1258,7 +1260,7 @@ class Library:
         cache_after_read(publish)
         if needs_build:
             cache_after_read(self.wake_tag_cache)
-        return body if json_body else result
+        return body if gzip_json else result
 
     @staticmethod
     def tag_catalogue_key(filters, ceiling=None):
@@ -1438,7 +1440,7 @@ class Library:
                 self.refresh_tag_cache()
                 # Prepare the filter drawer and default gallery response on this same worker.
                 for show_hidden in (True, False):
-                    self.tag_catalogue(LibraryFilter(show_hidden=show_hidden), json_body=True)
+                    self.tag_catalogue(LibraryFilter(show_hidden=show_hidden), gzip_json=True)
                     budget.publish_caches()
             except ReadCancelled:
                 pass

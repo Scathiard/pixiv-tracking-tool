@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Literal
@@ -454,8 +455,14 @@ def create_router(get_runtime):
                current.library.account_id, normalized) if normalized is not None else None
         try:
             body = await run_read(request, current.database,
-                lambda: current.library.tag_catalogue(selected, ceiling=ceiling, json_body=True), key=key, label='tags')
-            return Response(body, media_type="application/json")
+                lambda: current.library.tag_catalogue(selected, ceiling=ceiling, gzip_json=True), key=key, label='tags')
+            # Serve the prepared bytes to browsers. Other encoding preferences
+            # keep the normal middleware negotiation.
+            encodings = request.headers.get("accept-encoding", "").lower().split(",")
+            if any(coding.strip() == "gzip" for coding in encodings):
+                return Response(body, media_type="application/json",
+                    headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+            return Response(gzip.decompress(body), media_type="application/json", headers={"Vary": "Accept-Encoding"})
         finally:
             if diagnostics.enabled():
                 request.scope.setdefault('state', {})['diagnostic_business_ready_at'] = monotonic()
