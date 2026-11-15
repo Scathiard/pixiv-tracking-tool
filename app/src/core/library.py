@@ -1220,7 +1220,7 @@ class Library:
         with self.database.read() as session:
             return list(self._tag_counts(session, filters, ceiling))
 
-    def tag_catalogue(self, filters=LibraryFilter(), *, ceiling=None):
+    def tag_catalogue(self, filters=LibraryFilter(), *, ceiling=None, json_body=False):
         """Current local choices and already stored Pixiv translations only."""
         filter_key = self.tag_catalogue_key(filters, ceiling)
         generation = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
@@ -1229,11 +1229,12 @@ class Library:
             if cache is None:
                 cache = self._tag_catalogue_data = ReadSnapshotCache()
         with self.database.read() as session:
-            key = (generation, session.info.get('read_projection_generation'), self.account_id, filter_key)
+            account = self.account_id if filters.favorites else None
+            key = (generation, session.info.get('read_projection_generation'), account, filter_key)
             # Read readiness and external schema/dirty checks remain per-call.
             cached = cache.get(key) if filter_key is not None else None
             if cached is not None:
-                return json.loads(cached)
+                return cached if json_body else json.loads(cached)
             session.info['catalogue_data_generation'] = generation
             try:
                 result = self._tag_catalogue_data_read(session, filters, ceiling, generation=generation)
@@ -1244,19 +1245,20 @@ class Library:
         budget = current_read.get()
         if budget is not None:
             budget.checkpoint()
+        body = None
+        if filter_key is not None or json_body:
+            body = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         def publish():
             current_gen = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
             if current_gen == generation:
                 if memo_candidate is not None:
                     self.database._tag_translations_memo = memo_candidate
                 if filter_key is not None:
-                    # Store immutable JSON: cloning thousands of translation dictionaries
-                    # costs more than the narrow SQL reads; decoding also detaches callers.
-                    cache.put(key, json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+                    cache.put(key, body)
         cache_after_read(publish)
         if needs_build:
             cache_after_read(self.wake_tag_cache)
-        return result
+        return body if json_body else result
 
     @staticmethod
     def tag_catalogue_key(filters, ceiling=None):
@@ -1434,6 +1436,10 @@ class Library:
                 self.database.reads.acquire_sync(budget)
                 acquired = True
                 self.refresh_tag_cache()
+                # Prepare the filter drawer and default gallery response on this same worker.
+                for show_hidden in (True, False):
+                    self.tag_catalogue(LibraryFilter(show_hidden=show_hidden), json_body=True)
+                    budget.publish_caches()
             except ReadCancelled:
                 pass
             except Exception as exc:

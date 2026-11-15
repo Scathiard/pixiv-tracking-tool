@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.datastructures import QueryParams
+from starlette.responses import Response
 
 from ..core.library import LibraryFilter
 from ..core.read_projection import CursorExpired
@@ -452,8 +453,9 @@ def create_router(get_runtime):
         key = ('tags', id(current), current.database.reads.generation,
                current.library.account_id, normalized) if normalized is not None else None
         try:
-            return await run_read(request, current.database,
-                lambda: current.library.tag_catalogue(selected, ceiling=ceiling), key=key, label='tags')
+            body = await run_read(request, current.database,
+                lambda: current.library.tag_catalogue(selected, ceiling=ceiling, json_body=True), key=key, label='tags')
+            return Response(body, media_type="application/json")
         finally:
             if diagnostics.enabled():
                 request.scope.setdefault('state', {})['diagnostic_business_ready_at'] = monotonic()

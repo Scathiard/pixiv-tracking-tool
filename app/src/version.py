@@ -1,7 +1,7 @@
 """Public version changes only with an approved public release."""
 
 __version__ = "0.2.0"
-__build__ = "20261115.2"
+__build__ = "20261115.3"
 DIAGNOSTIC_BUILD = False
 
 DISPLAY_VERSION = f"{__version__} · 构建 {__build__}"

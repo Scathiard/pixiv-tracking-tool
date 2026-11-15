@@ -23,7 +23,7 @@ class ReadSnapshotCache:
         return deepcopy(entry[0])
 
     def put(self, key, value):
-        size = len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
+        size = len(value) if isinstance(value, bytes) else len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
         if size > self.max_bytes:
             return
         detached = deepcopy(value)
