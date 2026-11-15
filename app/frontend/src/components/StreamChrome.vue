@@ -6,14 +6,15 @@ import type {Artist, PageData, WorkDetail} from '../types'
 import Icon from './Icon.vue'
 import BookmarkButton from './BookmarkButton.vue'
 import TagLabel from './TagLabel.vue'
+import StarRating from './StarRating.vue'
 import RestrictionBadge from './RestrictionBadge.vue'
 
 const props = defineProps<{
-  page: PageData | null; order: string; total: number; totalExact: boolean; ordinalKnown: boolean
+  page: PageData | null; rating: number; ratingBusy: boolean; order: string; total: number; totalExact: boolean; ordinalKnown: boolean
   activity: {phase: string; error: string}; ended: boolean; inactive?: boolean
 }>()
 const emit = defineEmits<{
-  back: []; order: [value: string]; artist: [id: number]; manage: []; tag: [tag: string]
+  rate: [workId: number, stars: number]; back: []; order: [value: string]; artist: [id: number]; manage: []; tag: [tag: string]
   navigate: [delta: number]; message: [text: string]; retry: []; cancel: []; panel: [open: boolean]
 }>()
 const detail = ref<WorkDetail | null>(null), artist = ref<Artist | null>(null)
@@ -163,7 +164,8 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
         @pointerdown="startDrag($event, 'open')" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag">
         <strong>{{ page?.artist_name || '流式阅览' }}<Icon name="down" /></strong><span>{{ page?.title }}<template v-if="page"> · {{ caption }}</template></span>
       </button>
-      <BookmarkButton v-if="page" :key="page.work_id" :work-id="page.work_id" @message="emit('message', $event)" />
+      <StarRating v-if="page" :rating="rating" :busy="ratingBusy" @change="emit('rate', page!.work_id, $event)" />
+      <BookmarkButton v-if="page" :key="page.work_id" :work-id="page.work_id" :initial="page.bookmark" @message="emit('message', $event)" />
     </footer>
       <div v-if="presented" class="stream-sheet-overlay" :class="{'is-dragging': dragging}" :style="overlayStyle" @click.self="close()">
         <section id="stream-caption-sheet" ref="sheet" class="stream-sheet" :style="{transform: `translateY(${sheetOffset}px)`}" role="dialog" aria-modal="true" aria-label="作品简介" data-no-navigation @keydown="key">

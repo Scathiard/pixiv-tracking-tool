@@ -3,7 +3,7 @@ import { loadArtistCatalogue } from './filterSelection.ts'
 import type { TagDetail } from '../types.ts'
 
 export interface FilterArtist {id: number; pixiv_id: string; name: string; mode: string}
-export interface FilterTags {tags: string[]; tag_details?: TagDetail[]; tag_counts?: Record<string, number>}
+export interface FilterTags {tags: string[]; tag_details?: TagDetail[]; tag_counts?: Record<string, number>; translations_pending?: boolean}
 type Values = {artists: FilterArtist[]; tags: FilterTags}
 export type CatalogueKind = keyof Values
 export interface CatalogueEntry<T> {value: T | null; loading: boolean; error: string; stale: boolean}
@@ -63,7 +63,7 @@ export class FilterCatalogue {
         // The discriminated entry and loader have the same key.
         if (kind === 'artists') this.entries.artists.value = value as FilterArtist[]
         else this.entries.tags.value = value as FilterTags
-        entry.updated = this.now(); entry.stale = false; entry.error = ''
+        entry.updated = this.now(); entry.stale = kind === 'tags' && (value as FilterTags).translations_pending === true; entry.error = ''
       }
     }, () => {
       if (!this.disposed && generation === entry.generation) entry.error = kind === 'artists'

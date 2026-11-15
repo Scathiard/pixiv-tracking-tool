@@ -167,8 +167,8 @@ button,input,select,.card-picture{transition:background-color .18s ease,color .1
 .reading-toolbar .bookmark-button.on{color:var(--danger)}
 .reading-toolbar .reader-nav-button{min-width:44px;white-space:nowrap;padding-inline:12px;color:var(--text)}
 .reader-nav-label{white-space:nowrap}
-.bookmark-button.acknowledging,.reading-toolbar .bookmark-button.acknowledging{color:var(--danger);opacity:1;transition:none}
-.bookmark-button.acknowledging .icon{fill:currentColor}
+.bookmark-button.unverified .icon{opacity:.55;stroke-dasharray:3 2;fill:none}.bookmark-button.syncing,.reading-toolbar .bookmark-button.syncing{color:var(--accent)}
+.bookmark-sync-ring{position:absolute;inset:6px;border:1px solid transparent;border-top-color:currentColor;border-right-color:currentColor;border-radius:50%;opacity:.55;animation:bookmark-spin 1.2s linear infinite;pointer-events:none}@keyframes bookmark-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.bookmark-sync-ring{animation:none}}
 .feed .image-page figcaption .page-artist{flex:0 1 auto;max-width:48%;min-width:0;min-height:44px;padding:2px 0;margin-left:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px;font-weight:400;vertical-align:middle}
 .feed .image-page figcaption .page-artist:hover{color:var(--accent)}
 .info-panel{bottom:0;border-left-color:var(--line);background:var(--surface)}

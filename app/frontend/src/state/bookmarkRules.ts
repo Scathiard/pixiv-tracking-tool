@@ -4,16 +4,14 @@ export interface VersionedBookmark {
   account_epoch?: number; current_account_id?: string | null
 }
 export interface BookmarkFact {
-  value: boolean | null; verified: boolean
+  value: boolean | null; verified: boolean; status: string
   fact_account_id: string | null; current_account_id: string | null
 }
 export function showsBookmarkFact(state: BookmarkFact | undefined): boolean {
-  return !!state?.verified && state.value === true && !!state.fact_account_id &&
-    (!state.current_account_id || state.fact_account_id === state.current_account_id)
+  return state?.value === true && state.status === 'confirmed'
 }
-export function nextBookmarkIntent(state: BookmarkFact): boolean {
-  return !(state.verified && state.value === true &&
-    state.fact_account_id === state.current_account_id)
+export function nextBookmarkIntent(state: BookmarkFact | undefined): boolean {
+  return state?.value !== true
 }
 export function acceptsBookmarkUpdate(previous: VersionedBookmark | undefined, incoming: VersionedBookmark) {
   if (!previous) return true

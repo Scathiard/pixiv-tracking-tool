@@ -52,6 +52,7 @@ export function localSourceStatus(item: SourceStatusItem): string {
 }
 export interface BookmarkState {
   kind?: 'write' | 'refresh' | null; local_unknown?: boolean
+  phase?: string; already_in_state?: boolean
   work_id: number; operation_id: string | null; status: 'idle' | 'pending' | 'confirmed' | 'failed' | 'unconfirmed'
   desired: boolean | null; value: boolean | null; confirmed_at: string | null; error: string | null
   version: number; cached: boolean; verified: boolean
@@ -77,7 +78,7 @@ export interface PageData extends ArchiveProjection {
   revision_id?: string | null; work_cursor?: string; has_next_work?: boolean; round?: number; previous_work_index?: number | null
   index: number; work_id: number; work_index: number; page: number; page_count: number
   title: string; artist_name: string; artist_id: number; pixiv_id: string; type: string; x_restrict: number | null
-  next_work_index: number; src: string | null; width: number | null; height: number | null; state: string
+  rating?: number; next_work_index: number; src: string | null; width: number | null; height: number | null; state: string
   bookmark?: BookmarkState
   recovery?: RecoveryState | null
   availability?: AvailabilityState | null
@@ -95,6 +96,7 @@ export interface PageBatch {items: PageData[]; total: number; offset: number; ce
 export type WorkCard = Pick<WorkSummary, 'id' | 'pixiv_id' | 'title' | 'artist_id' | 'artist_name' | 'type' | 'page_count' | 'x_restrict' | 'thumbnail' | 'is_hidden' | 'posted_at' | 'bookmark'> & ArchiveProjection & {
   preview?: string | null
   revision_id?: string | null; cursor?: string
+  rating?: number
   preview_status?: 'ready' | 'pending' | 'failed' | 'unavailable'
   recovery?: RecoveryState | null
   availability?: AvailabilityState | null

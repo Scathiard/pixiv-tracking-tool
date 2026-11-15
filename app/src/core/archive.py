@@ -135,8 +135,14 @@ class ArchiveHandler:
             else:
                 self._record_availability_in_session(session, result, "available", None, account)
             if self.bookmarks and account is not None:
-                fresh = self.bookmarks._apply_observation(session, result,
-                    data.get("is_bookmarked"), account, bookmark_version)
+                if work_id is None and type(data.get("is_bookmarked")) is bool:
+                    # Newly created works already received their metadata fact
+                    # above. Publish exactly that committed version afterwards.
+                    bookmark_version = session.get(RemoteBookmark, result).version
+                    fresh = True
+                else:
+                    fresh = self.bookmarks._apply_observation(session, result,
+                        data.get("is_bookmarked"), account, bookmark_version)
             if incremental:
                 from .incremental_check import registered
                 registered(session, context)
@@ -294,7 +300,11 @@ class ArchiveHandler:
                 type=data["type"], page_count=count, caption="", caption_state="unknown",
                 posted_at=posted.astimezone(timezone.utc).replace(tzinfo=None) if posted and posted.tzinfo else posted,
                 time_basis="utc" if posted and posted.tzinfo else "unknown", source_metadata={})
-            work.preference, work.bookmark = LocalPreference(), RemoteBookmark()
+            bookmark_value = data.get("is_bookmarked")
+            work.preference = LocalPreference()
+            work.bookmark = (RemoteBookmark(value=bookmark_value, confirmed_at=utcnow(),
+                source="metadata", account_id=str(account_id), version=1)
+                if type(bookmark_value) is bool and account_id else RemoteBookmark())
             session.add(work); session.flush()
         else:
             ensure_legacy_revision(session, work)
@@ -328,6 +338,8 @@ class ArchiveHandler:
         work.source_metadata = {**revision.source_metadata, "remote_availability": availability}
         existing_tags = {tag.tag: tag for tag in work.tags}
         work.tags = [existing_tags[tag] if tag in existing_tags else WorkTag(tag=tag) for tag in snapshot["tags"]]
+        from .library import update_tag_translation_cache
+        update_tag_translation_cache(session, self.database, stored_translations(source), work.id)
         work.bookmark_count, work.view_count = data.get("bookmark_count"), data.get("view_count")
         if data.get("x_restrict") is not None:
             work.x_restrict, work.restriction_verified = data["x_restrict"], True

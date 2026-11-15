@@ -9,10 +9,10 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
-from threading import Lock
+from threading import Event, Lock, Thread
 from urllib.parse import quote
 
-from sqlalchemy import Integer, String, and_, case, cast, func, literal, or_, select
+from sqlalchemy import Integer, String, and_, case, cast, event, func, literal, or_, select
 from sqlalchemy.orm import aliased, defer, joinedload, load_only, selectinload
 
 from ..security import sanitize_caption
@@ -34,6 +34,40 @@ from .models import (
 _TAG_CACHE_INIT = Lock()
 
 
+_TAG_TRANSLATIONS_KEY = "cache:tag_translations_v1"
+_TAG_COUNTS_KEY = "cache:tag_counts_v1"
+
+
+def update_tag_translation_cache(session, database, records, ceiling):
+    """Merge already validated positive observations in the archive transaction."""
+    if not records:
+        return
+    row = session.get(ApplicationState, _TAG_TRANSLATIONS_KEY)
+    value = row.value if row is not None and isinstance(row.value, dict) else {}
+    merged = dict(value.get("records", {}))
+    def stamp(record):
+        try:
+            checked = datetime.fromisoformat(record.get("checked_at", ""))
+            return (checked.replace(tzinfo=timezone.utc) if checked.tzinfo is None else checked).timestamp()
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+            return float('-inf')
+    changed = {name: record for name, record in records.items()
+               if merged.get(name) != record and stamp(record) >= stamp(merged.get(name))}
+    if not changed:
+        return
+    merged.update(changed)
+    payload = {**value, "records": merged,
+               "built_from_ceiling": max(value.get("built_from_ceiling", 0), ceiling),
+               "complete": value.get("complete", False)}
+    if row is None:
+        session.add(ApplicationState(key=_TAG_TRANSLATIONS_KEY, value=payload))
+    else:
+        row.value = payload
+    # Publish only after commit. A rolled-back observation cannot enter memory.
+    event.listen(session, "after_commit", lambda committed: setattr(database, "_tag_translations_memo",
+        (committed.info['catalogue_change_generation'], payload["records"], payload["complete"])), once=True)
+
+
 @dataclass(frozen=True)
 class LibraryFilter:
     artist_ids: tuple[int, ...] | None = None
@@ -50,10 +84,13 @@ class LibraryFilter:
     artist_ids_exclude: tuple[int, ...] | None = None
     tags_exclude: tuple[str, ...] | None = None
     tz_offset_minutes: int = 0
+    ratings: tuple[int, ...] | None = None
 
     def __post_init__(self):
-        if self.sort not in ("newest", "oldest", "added", "title"):
+        if self.sort not in ("newest", "oldest", "added", "title", "rating_desc", "rating_asc"):
             raise ValueError("不支持的排序方式")
+        if self.ratings is not None and any(type(r) is not int or not 0 <= r <= 5 for r in self.ratings):
+            raise ValueError("评分必须为 0 到 5")
         if self.types is not None and any(t not in ("illust", "manga", "ugoira") for t in self.types):
             raise ValueError("不支持的作品类型")
 
@@ -106,6 +143,14 @@ class Library:
             statement = statement.where(~Work.artist_id.in_(filters.artist_ids_exclude))
         if filters.types is not None:
             statement = statement.where(Work.type.in_(filters.types))
+        if filters.ratings is not None:
+            clauses = []
+            if 0 in filters.ratings:
+                clauses.append(~Work.id.in_(select(LocalPreference.work_id).where(LocalPreference.rating > 0)))
+            positive = tuple(r for r in filters.ratings if r > 0)
+            if positive:
+                clauses.append(Work.id.in_(select(LocalPreference.work_id).where(LocalPreference.rating.in_(positive))))
+            statement = statement.where(or_(*clauses) if clauses else literal(False))
         if filters.tags is not None:
             statement = statement.where(Work.id.in_(select(WorkTag.work_id).where(WorkTag.tag.in_(filters.tags))))
         if filters.tags_exclude is not None:
@@ -136,7 +181,16 @@ class Library:
         return statement
 
     @staticmethod
+    def _rating_score():
+        return func.coalesce(select(LocalPreference.rating).where(
+            LocalPreference.work_id == Work.id).correlate(Work).scalar_subquery(), 0)
+
+    @staticmethod
     def _order(filters):
+        if filters.sort == "rating_desc":
+            return Library._rating_score().desc(), Work.posted_at.desc(), Work.id.desc()
+        if filters.sort == "rating_asc":
+            return Library._rating_score().asc(), Work.posted_at.asc(), Work.id.asc()
         if filters.sort == "title":
             return func.lower(Work.title).asc(), Work.id.asc()
         if filters.sort == "oldest":
@@ -176,7 +230,7 @@ class Library:
                     select(BookmarkOperation).where(BookmarkOperation.id.in_(winner_ids)).options(
                         load_only(BookmarkOperation.id, BookmarkOperation.work_id, BookmarkOperation.desired,
                             BookmarkOperation.kind, BookmarkOperation.account_id, BookmarkOperation.status, BookmarkOperation.version,
-                            BookmarkOperation.error, raiseload=True))))
+                            BookmarkOperation.error, BookmarkOperation.phase, raiseload=True))))
         return result
 
     def _bookmark_view(self, work, operation=None):
@@ -347,8 +401,13 @@ class Library:
                 work.preference = LocalPreference(is_hidden=False, rating=0)
             if hidden is not None:
                 work.preference.is_hidden = bool(hidden)
-            if rating is not None:
+            if rating is not None and work.preference.rating != rating:
                 work.preference.rating = rating
+                # Existing v0005 triggers predate rating-based scopes. Publish
+                # this membership/order change with the same commit as the score.
+                if session.info.get('read_projection_writer'):
+                    from .read_projection import mark_dirty
+                    mark_dirty(session.connection(), "generation", "catalogue")
 
     def _hydrate_window(self, session, window_ids, *, compact=False):
         if compact:
@@ -413,6 +472,7 @@ class Library:
                 work.preference, work.bookmark = preferences.get(work.id), bookmarks.get(work.id)
                 bookmark = self._bookmark_view(work, operations.get(work.id))
                 views.append({**card_view(work, self.account_id),
+                    "rating": work.preference.rating if work.preference else 0,
                     "is_hidden": bool(work.preference and work.preference.is_hidden),
                     "bookmark": bookmark, "is_bookmarked": bool(bookmark["value"])})
         with track_read_stage("library_states"):
@@ -425,7 +485,8 @@ class Library:
     @staticmethod
     def _fast_scope(filters):
         """Only scopes backed by a matching ordered index promise fixed work."""
-        if (filters.show_hidden or filters.recent or filters.q.strip()
+        if (filters.ratings is not None or filters.sort in ("rating_asc", "rating_desc")
+                or filters.show_hidden or filters.recent or filters.q.strip()
                 or filters.tags is not None or filters.tags_exclude is not None
                 or filters.artist_ids_exclude is not None or filters.posted_after is not None
                 or filters.posted_before is not None):
@@ -446,6 +507,8 @@ class Library:
     @staticmethod
     def _filter_key(filters):
         value = asdict(filters)
+        if filters.ratings is None:
+            value.pop("ratings")  # Keep existing v0.2.0 cursors valid for unchanged scopes.
         # A reference timestamp has no bearing on a non-relative scope. The
         # explicit posted boundaries already bind period/date filters.
         if not filters.recent:
@@ -520,6 +583,8 @@ class Library:
 
     @staticmethod
     def _seek_key(filters):
+        if filters.sort in ("rating_desc", "rating_asc"):
+            return func.printf("%d:%s", Library._rating_score(), func.coalesce(cast(Work.posted_at, String), ""))
         if filters.sort == "title":
             return func.lower(Work.title)
         field = Work.downloaded_at if filters.sort == "added" else Work.posted_at
@@ -529,7 +594,7 @@ class Library:
                    direction="next", inclusive=False, limit=100):
         """Return narrow rows; unsupported filters explicitly retain scan cost."""
         scope = self._fast_scope(filters)
-        ascending = filters.sort in ("oldest", "title")
+        ascending = filters.sort in ("oldest", "title", "rating_asc")
         forward = direction == "next"
         query_ascending = ascending if forward else not ascending
         comparison = ">" if query_ascending else "<"
@@ -948,7 +1013,7 @@ class Library:
                         load_only(Work.id, Work.pixiv_illust_id, Work.artist_id, Work.title, Work.type,
                             Work.page_count, Work.x_restrict, Work.default_revision_id, Work.latest_revision_id,
                             raiseload=True), selectinload(Work.artist).load_only(Artist.name),
-                        selectinload(Work.bookmark)))}
+                        selectinload(Work.bookmark), selectinload(Work.preference).load_only(LocalPreference.rating)))}
             self._load_display_metadata(session, works.values())
             explicit = {request["work_id"]: request["revision_id"] for request in requests}
             snapshots = selected_snapshots(session, works.values(), explicit, compact=True)
@@ -964,7 +1029,7 @@ class Library:
             operations = self._bookmark_operations(session, ids)
             views = {work.id: apply_snapshot({"title": work.title, "artist_id": work.artist_id,
                 "artist_name": work.artist.name, "pixiv_id": work.pixiv_illust_id, "type": work.type,
-                "page_count": work.page_count, "x_restrict": work.x_restrict,
+                "page_count": work.page_count, "x_restrict": work.x_restrict, "rating": work.preference.rating if work.preference else 0,
                 "bookmark": self._bookmark_view(work, operations.get(work.id)),
                 "availability": remote_availability(work, self.account_id)}, work,
                 snapshots.get(work.id), compact=True) for work in works.values()}
@@ -983,7 +1048,7 @@ class Library:
                     state = {**state, "archive": self._revision_archive(session, snapshot)}
                 for page in range(request["page_offset"], min(count, request["page_offset"] + request["page_limit"])):
                     record = derived.get((work.id, "gif", 0, "v1")) if view["type"] == "ugoira" else assets.get((work.id, "image", page))
-                    items.append({key: view[key] for key in ("title", "artist_id", "artist_name", "pixiv_id", "type", "x_restrict", "bookmark", "availability", "revision_id")} |
+                    items.append({key: view[key] for key in ("title", "artist_id", "artist_name", "pixiv_id", "type", "x_restrict", "rating", "bookmark", "availability", "revision_id")} |
                         {"index": request["index"] + page - request["page_offset"], "work_id": work.id,
                          "work_index": request["work_index"], "page": page, "page_count": count,
                          "round": request["round"], "next_work_index": request["next_work_index"],
@@ -1108,6 +1173,22 @@ class Library:
             return {"previous": nearby.get(position - 1), "next": nearby.get(position + 1), "index": position - 1}
 
     def _tag_counts(self, session, filters, ceiling):
+        from .read_projection import session_generation
+        normalized = replace(filters, as_of=None, sort="newest", tz_offset_minutes=0)
+        if normalized in (LibraryFilter(), LibraryFilter(show_hidden=True)):
+            raw = session.connection().exec_driver_sql(
+                "SELECT value FROM application_state WHERE key=?", (_TAG_COUNTS_KEY,)).scalar()
+            value = json.loads(raw) if raw is not None else {}
+            requested_ceiling = (session.connection().exec_driver_sql(
+                "SELECT id FROM works ORDER BY id DESC LIMIT 1").scalar() or 0) if ceiling is None else ceiling
+            if value.get("generation") == session_generation(session) and value.get("ceiling") == requested_ceiling:
+                counts = value.get("all" if filters.show_hidden else "visible")
+                if isinstance(counts, dict):
+                    return dict(counts)
+            session.info["tag_cache_needs_build"] = True
+        return self._tag_counts_scan(session, filters, ceiling)
+
+    def _tag_counts_scan(self, session, filters, ceiling):
         normalized = replace(filters, as_of=None, sort="newest", tz_offset_minutes=0)
         if normalized in (LibraryFilter(show_hidden=True), LibraryFilter(show_hidden=False)):
             # The tag-only index cannot supply work_id for suppression checks:
@@ -1129,7 +1210,7 @@ class Library:
                 return dict(session.connection().exec_driver_sql(
                     statement + " GROUP BY t.tag ORDER BY t.tag", parameters).all())
         else:
-            ceiling = ceiling if ceiling is not None else session.scalar(select(func.max(Work.id))) or 0
+            ceiling = ceiling if ceiling is not None else session.scalar(select(Work.id).order_by(Work.id.desc()).limit(1)) or 0
             selected = self._statement(filters, ceiling, for_count=True).with_only_columns(Work.id)
             statement = select(WorkTag.tag, func.count()).where(WorkTag.work_id.in_(selected))
         with track_read_stage("filter_tags"):
@@ -1152,13 +1233,14 @@ class Library:
             # Read readiness and external schema/dirty checks remain per-call.
             cached = cache.get(key) if filter_key is not None else None
             if cached is not None:
-                return cached
+                return json.loads(cached)
             session.info['catalogue_data_generation'] = generation
             try:
                 result = self._tag_catalogue_data_read(session, filters, ceiling, generation=generation)
             finally:
                 session.info.pop('catalogue_data_generation', None)
                 memo_candidate = session.info.pop('tag_translations_memo_candidate', None)
+                needs_build = session.info.pop('tag_cache_needs_build', False)
         budget = current_read.get()
         if budget is not None:
             budget.checkpoint()
@@ -1166,10 +1248,14 @@ class Library:
             current_gen = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
             if current_gen == generation:
                 if memo_candidate is not None:
-                    self._tag_translations_memo = memo_candidate
+                    self.database._tag_translations_memo = memo_candidate
                 if filter_key is not None:
-                    cache.put(key, result)
+                    # Store immutable JSON: cloning thousands of translation dictionaries
+                    # costs more than the narrow SQL reads; decoding also detaches callers.
+                    cache.put(key, json.dumps(result, ensure_ascii=False, separators=(',', ':')))
         cache_after_read(publish)
+        if needs_build:
+            cache_after_read(self.wake_tag_cache)
         return result
 
     @staticmethod
@@ -1179,92 +1265,207 @@ class Library:
         if filters.recent or filters.posted_after is not None or filters.posted_before is not None:
             return None
         selections = {name: tuple(sorted(set(value))) if value is not None else None
-                      for name in ('artist_ids', 'artist_ids_exclude', 'tags', 'tags_exclude', 'types')
+                      for name in ('artist_ids', 'artist_ids_exclude', 'tags', 'tags_exclude', 'types', 'ratings')
                       for value in (getattr(filters, name),)}
         return (replace(filters, **selections, as_of=None, sort='newest', tz_offset_minutes=0), ceiling)
 
     def _tag_catalogue_data_read(self, session, filters, ceiling, *, generation=None, return_memo=False):
-        with track_read_stage('filter_translations'):
-            counts = self._tag_counts(session, filters, ceiling)
-            names = list(counts)
-            records = {}
-            memo_candidate = None
-            if names:
-                snapshot_gen = (
-                    getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
-                    if generation is None else generation
-                )
-                translation_key = (
-                    snapshot_gen,
-                    session.info.get('read_projection_generation'),
-                )
-                cached_translations = getattr(self, '_tag_translations_memo', None)
-                if cached_translations is not None and cached_translations[0] == translation_key:
-                    records = cached_translations[1]
+        counts = self._tag_counts(session, filters, ceiling)
+        from .read_projection import session_generation
+        projection = session_generation(session)
+        memo = getattr(self.database, '_tag_translations_memo', None)
+        if memo is not None and memo[0] == projection:
+            records, ready = memo[1], memo[2]
+        else:
+            raw = session.connection().exec_driver_sql(
+                "SELECT value FROM application_state WHERE key=?", (_TAG_TRANSLATIONS_KEY,)).scalar()
+            value = json.loads(raw) if raw is not None else {}
+            records = value.get("records", {})
+            if not isinstance(records, dict):
+                records = {}
+            ready = value.get("complete", False)
+            memo = (projection, records, ready)
+            if ready:
+                session.info['tag_translations_memo_candidate'] = memo
+            if not value.get("complete", False):
+                session.info["tag_cache_needs_build"] = True
+        names = list(counts)
+        payload = {"tags": names, "tag_counts": counts, "translations_pending": not ready, "tag_details": tag_details(
+            [name for name in names if name in records], {"tag_translations": records})}
+        return (payload, memo) if return_memo else payload
+
+    def _build_tag_translations(self, session):
+        """One background-only scan of the narrow current-work projection."""
+        records = {}
+        rows = session.connection().exec_driver_sql("""SELECT d.scope,d.translations
+            FROM read_display_metadata d
+            WHERE d.scope>='work:' AND d.scope<'work;'
+              AND d.translations NOT IN ('null','{}')
+              AND CAST(substr(d.scope,6) AS INTEGER) NOT IN (
+                  SELECT w.id FROM archive_intents i
+                  JOIN works w ON w.pixiv_illust_id=i.pixiv_illust_id
+                  WHERE i.mode='suppressed'
+              ) ORDER BY d.scope""")
+        with track_read_stage('filter_translation_fetch'):
+            values = rows.all()
+        with track_read_stage('filter_translation_decode'):
+            decoded = OrderedDict()
+            timestamps = {}
+            dates = {}
+            for scope, payload in values:
+                translations = decoded.get(payload)
+                if translations is None:
+                    translations = json.loads(payload)
+                    if len(payload) <= 16384:
+                        decoded[payload] = translations
+                        if len(decoded) > 16384:
+                            decoded.popitem(last=False)
+                if not isinstance(translations, dict):
+                    continue
+                for name, record in translations.items():
+                    if (not isinstance(record, dict)
+                            or record.get("source") != "pixiv" or record.get("language") != "zh-cn"
+                            or not isinstance(record.get("translated_name"), str)
+                            or not record["translated_name"].strip()):
+                        continue
+                    raw_stamp = record.get('checked_at', '')
+                    stamp = timestamps.get(raw_stamp) if isinstance(raw_stamp, str) else None
+                    if stamp is None:
+                        try:
+                            checked = datetime.fromisoformat(raw_stamp)
+                            checked = checked.replace(tzinfo=timezone.utc) if checked.tzinfo is None else checked
+                            stamp = checked.timestamp()
+                        except (TypeError, ValueError, OverflowError, OSError):
+                            stamp = float('-inf')
+                        if isinstance(raw_stamp, str):
+                            if len(timestamps) >= 16384:
+                                timestamps.clear()
+                            timestamps[raw_stamp] = stamp
+                    score = (stamp, scope)
+                    if name not in dates or score > dates[name]:
+                        records[name], dates[name] = record, score
+        return records
+
+    def refresh_tag_cache(self, *, force_translations=False):
+        """Build missing snapshots outside GET and publish only the same generation."""
+        from .read_projection import session_generation
+        with self.database.read() as session:
+            generation = session_generation(session)
+            ceiling = session.scalar(select(Work.id).order_by(Work.id.desc()).limit(1)) or 0
+            translation_row = session.get(ApplicationState, _TAG_TRANSLATIONS_KEY)
+            translations = translation_row.value if translation_row is not None else None
+            previous_translations = translations
+            count_row = session.get(ApplicationState, _TAG_COUNTS_KEY)
+            counts = count_row.value if count_row is not None else None
+            counts_ready = (isinstance(counts, dict) and counts.get("generation") == generation
+                            and counts.get("ceiling") == ceiling)
+            translations_ready = isinstance(translations, dict) and translations.get("complete", False)
+            if counts_ready and translations_ready and not force_translations:
+                return False
+            rebuild_translations = not translations_ready or force_translations
+            updates = {}
+            if rebuild_translations:
+                translations = {"records": self._build_tag_translations(session),
+                                "built_from_ceiling": ceiling, "complete": True}
+                updates[_TAG_TRANSLATIONS_KEY] = translations
+            if not counts_ready:
+                updates[_TAG_COUNTS_KEY] = {"generation": generation, "ceiling": ceiling,
+                    "visible": self._tag_counts_scan(session, LibraryFilter(), ceiling),
+                    "all": self._tag_counts_scan(session, LibraryFilter(show_hidden=True), ceiling)}
+        budget = current_read.get()
+        if budget is not None:
+            budget.checkpoint()
+        with self.database.write() as session:
+            if session.info['catalogue_change_generation'] != generation:
+                self.wake_tag_cache()
+                return False
+            for key, value in updates.items():
+                row = session.get(ApplicationState, key)
+                if key == _TAG_TRANSLATIONS_KEY and (row.value if row else None) != previous_translations:
+                    # A translation-only commit can keep the same catalogue generation.
+                    self.wake_tag_cache()
+                    return False
+                if row is None:
+                    session.add(ApplicationState(key=key, value=value))
                 else:
-                    # The display projection contains translations separately from
-                    # URL/frame manifests. Its PK range excludes all revision history.
-                    # Avoid joining read_source_work_local in lexicographical scope
-                    # order (which causes N non-sequential integer-PK seeks across large
-                    # databases); exclude suppressed works directly via archive_intents.
-                    rows = session.connection().exec_driver_sql("""SELECT d.scope,d.translations
-                        FROM read_display_metadata d
-                        WHERE d.scope>='work:' AND d.scope<'work;'
-                          AND d.translations NOT IN ('null','{}')
-                          AND CAST(substr(d.scope,6) AS INTEGER) NOT IN (
-                              SELECT w.id FROM archive_intents i
-                              JOIN works w ON w.pixiv_illust_id=i.pixiv_illust_id
-                              WHERE i.mode='suppressed'
-                          ) ORDER BY d.scope""")
-                    with track_read_stage('filter_translation_fetch'):
-                        values = rows.all()
-                    with track_read_stage('filter_translation_decode'):
-                        decoded = getattr(self, '_tag_payload_decode_cache', None)
-                        if decoded is None:
-                            decoded = self._tag_payload_decode_cache = OrderedDict()
-                        timestamps = getattr(self, '_tag_timestamp_cache', None)
-                        if timestamps is None:
-                            timestamps = self._tag_timestamp_cache = {}
-                        dates = {}
-                        for scope, payload in values:
-                            translations = decoded.get(payload)
-                            if translations is None:
-                                translations = json.loads(payload)
-                                if len(payload) <= 16384:
-                                    decoded[payload] = translations
-                                    if len(decoded) > 16384:
-                                        decoded.popitem(last=False)
-                            if not isinstance(translations, dict):
-                                continue
-                            for name, record in translations.items():
-                                if (not isinstance(record, dict)
-                                        or record.get("source") != "pixiv" or record.get("language") != "zh-cn"
-                                        or not isinstance(record.get("translated_name"), str)
-                                        or not record["translated_name"].strip()):
-                                    continue
-                                raw_stamp = record.get('checked_at', '')
-                                stamp = timestamps.get(raw_stamp) if isinstance(raw_stamp, str) else None
-                                if stamp is None:
-                                    try:
-                                        checked = datetime.fromisoformat(raw_stamp)
-                                        checked = checked.replace(tzinfo=timezone.utc) if checked.tzinfo is None else checked
-                                        stamp = checked.timestamp()
-                                    except (TypeError, ValueError, OverflowError, OSError):
-                                        stamp = float('-inf')
-                                    if isinstance(raw_stamp, str):
-                                        if len(timestamps) >= 16384:
-                                            timestamps.clear()
-                                        timestamps[raw_stamp] = stamp
-                                score = (stamp, scope)
-                                if name not in dates or score > dates[name]:
-                                    records[name], dates[name] = record, score
-                        memo_candidate = (translation_key, records)
-                        session.info['tag_translations_memo_candidate'] = memo_candidate
-                        if 'catalogue_data_generation' not in session.info and getattr(self.database, '_catalogue_data_generation', self.database.reads.generation) == snapshot_gen:
-                            self._tag_translations_memo = memo_candidate
-            payload = {"tags": names, "tag_counts": counts, "tag_details": tag_details(
-                [name for name in names if name in records], {"tag_translations": records})}
-            return (payload, memo_candidate) if return_memo else payload
+                    row.value = value
+            if rebuild_translations:
+                event.listen(session, "after_commit", lambda _: setattr(self.database,
+                    "_tag_translations_memo", (generation, translations["records"], True)), once=True)
+        # A GET before initial preparation may have cached untranslated choices.
+        with _TAG_CACHE_INIT:
+            self._tag_catalogue_data = ReadSnapshotCache()
+        return True
+
+    def wake_tag_cache(self):
+        wake = getattr(self, '_tag_cache_wake', None)
+        if wake is not None:
+            wake.set()
+
+    def start_tag_cache(self):
+        """One optional background worker, shared by startup and first-use misses."""
+        with _TAG_CACHE_INIT:
+            if getattr(self, '_tag_cache_stopped', False):
+                return
+            if getattr(self, '_tag_cache_thread', None) is not None:
+                self._tag_cache_wake.set()
+                return
+            self._tag_cache_stop = Event()
+            self._tag_cache_wake = Event()
+            self._tag_cache_wake.set()
+            self._tag_cache_unsubscribe = self.database.subscribe_catalogue_changes(
+                lambda *_: self._tag_cache_wake.set())
+            self._tag_cache_thread = Thread(target=self._tag_cache_worker, name='tag-cache', daemon=True)
+            self._tag_cache_thread.start()
+
+    def _tag_cache_worker(self):
+        from .read_control import ReadBudget, ReadCancelled, current_read
+        import logging
+        while not self._tag_cache_stop.is_set():
+            self._tag_cache_wake.wait()
+            self._tag_cache_wake.clear()
+            if self._tag_cache_stop.is_set():
+                break
+            budget = ReadBudget(lane='background')
+            self._tag_cache_budget = budget
+            token = current_read.set(budget)
+            acquired = False
+            try:
+                self.database.reads.acquire_sync(budget)
+                acquired = True
+                self.refresh_tag_cache()
+            except ReadCancelled:
+                pass
+            except Exception as exc:
+                if not self._tag_cache_stop.is_set() and not self.database._closed:
+                    logging.getLogger(__name__).warning('Tag snapshot preparation failed (%s)', type(exc).__name__)
+            finally:
+                current_read.reset(token)
+                if acquired:
+                    self.database.reads.release(budget.lane, budget)
+                self._tag_cache_budget = None
+
+    def request_tag_cache_stop(self):
+        with _TAG_CACHE_INIT:
+            self._tag_cache_stopped = True
+            unsubscribe = getattr(self, '_tag_cache_unsubscribe', None)
+            if unsubscribe is not None:
+                unsubscribe()
+            stop = getattr(self, '_tag_cache_stop', None)
+            if stop is not None:
+                stop.set()
+                self._tag_cache_wake.set()
+            budget = getattr(self, '_tag_cache_budget', None)
+            if budget is not None:
+                budget.cancel()
+
+
+    def stop_tag_cache(self, timeout=None):
+        self.request_tag_cache_stop()
+        worker = getattr(self, '_tag_cache_thread', None)
+        if worker is not None:
+            worker.join(timeout)
+        return worker is None or not worker.is_alive()
 
     def _page_ranges(self, filters, ceiling):
         pages = case((Work.type == "ugoira", 1), else_=Work.page_count)
@@ -1302,7 +1503,8 @@ class Library:
             works = {work.id: work for work in session.scalars(select(Work).options(
                 load_only(Work.id, Work.pixiv_illust_id, Work.artist_id, Work.title, Work.type, Work.page_count, Work.x_restrict,
                           Work.default_revision_id, Work.latest_revision_id, raiseload=True),
-                joinedload(Work.artist).load_only(Artist.name), joinedload(Work.bookmark)).where(Work.id.in_(ids)))}
+                joinedload(Work.artist).load_only(Artist.name), joinedload(Work.bookmark),
+                joinedload(Work.preference).load_only(LocalPreference.rating)).where(Work.id.in_(ids)))}
             operations = self._bookmark_operations(session, ids)
             states, revision = work_states(session, works.values())
             self._load_display_metadata(session, works.values())
@@ -1323,6 +1525,7 @@ class Library:
                         "type": work.type, "x_restrict": work.x_restrict,
                         "next_work_index": row["page_start"] + row["page_count"],
                         "bookmark": bookmark_views[work.id],
+                        "rating": work.preference.rating if work.preference else 0,
                         "availability": remote_availability(work, self.account_id),
                         **states[work.id],
                         "src": readable_page_url(media, animation=work.type == "ugoira"),

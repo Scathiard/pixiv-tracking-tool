@@ -5,18 +5,18 @@ import asyncio
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.datastructures import QueryParams
 
 from ..core.library import LibraryFilter
 from ..core.read_projection import CursorExpired
 from ..core.read_control import local_read, run_read, ReadCancelled, LocalReadBusy
 from ..core import diagnostics
-from ..core.models import utcnow
+from ..core.models import ApplicationState, utcnow
 from ..core.tasks import safe_failure
 
 
@@ -37,11 +37,70 @@ class TrackingEdit(BaseModel):
     mode: Literal["active", "paused", "stopped"]
 
 
+class ScopeFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artist_ids: list[int] | None = None
+    artist_ids_exclude: list[int] | None = None
+    tags: list[str] | None = None
+    tags_exclude: list[str] | None = None
+    types: list[Literal["illust", "manga", "ugoira"]] | None = None
+    ratings: list[Literal[0, 1, 2, 3, 4, 5]] | None = None
+    recent: bool = False
+    favorites: bool = False
+    show_hidden: bool = False
+    sort: Literal["newest", "oldest", "added", "title", "rating_desc", "rating_asc"] = "newest"
+    q: str = Field(default="", max_length=200)
+    period: Literal["24h", "week", "month", "half_year", "year", "custom"] | None = None
+    posted_after: str | None = None
+    posted_before: str | None = None
+    tz_offset_minutes: int | None = Field(default=None, ge=-840, le=840)
+
+    @model_validator(mode="after")
+    def valid_scope(self):
+        for include, exclude in ((self.artist_ids, self.artist_ids_exclude), (self.tags, self.tags_exclude)):
+            if include and exclude:
+                raise ValueError("同一条件不能同时选择与反选")
+        if self.period == "custom":
+            from datetime import date
+            start = date.fromisoformat(self.posted_after) if self.posted_after else None
+            end = date.fromisoformat(self.posted_before) if self.posted_before else None
+            if start and end and start > end:
+                raise ValueError("起始日期不能晚于结束日期")
+        return self
+
+
+class ScopeEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str | None = None
+    name: str
+    filters: ScopeFilters
+
+    @field_validator("name")
+    @classmethod
+    def named(cls, value):
+        value = value.strip()
+        if not 1 <= len(value) <= 32:
+            raise ValueError("范围名称须为 1 到 32 个字")
+        return value
+
+
+class ScopeOrder(BaseModel):
+    ids: list[str] = Field(max_length=50)
+
+
+SAVED_SCOPES = "cfg:saved_scopes_v1"
+
+
+def saved_scopes(session):
+    record = session.get(ApplicationState, SAVED_SCOPES)
+    return list(record.value) if record else []
+
+
 class BookmarkEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     desired: bool
     request_id: UUID
-    expected_account_id: str = Field(min_length=1)
+    expected_account_id: str | None = Field(default=None, min_length=1)
 
 
 class DeleteRequest(BaseModel):
@@ -97,7 +156,7 @@ def parse_filters(parameters) -> LibraryFilter:
     if not -840 <= offset <= 840:
         raise ValueError("日期时区无效")
     return LibraryFilter(artist_ids=csv("artist_ids", True), types=csv("types"),
-        tags=csv("tags"), show_hidden=parameters.get("show_hidden") in ("1", "true"),
+        tags=csv("tags"), ratings=csv("ratings", True), show_hidden=parameters.get("show_hidden") in ("1", "true"),
         posted_after=after, posted_before=before, sort=parameters.get("sort", "newest"),
         q=q, favorites=parameters.get("favorites") == "1", recent=parameters.get("recent") == "1",
         as_of=reference, artist_ids_exclude=csv("artist_ids_exclude", True), tags_exclude=csv("tags_exclude"), tz_offset_minutes=offset)
@@ -158,6 +217,47 @@ def create_router(get_runtime):
             if callable(warm):
                 warm(distinct_paths())
         return value
+
+    @router.get("/api/library/scopes")
+    @local_read(get_runtime)
+    def list_scopes():
+        with runtime().database.read() as session:
+            return {"items": saved_scopes(session)}
+
+    @router.post("/api/library/scopes")
+    def save_scope(body: ScopeEdit):
+        with runtime().database.write() as session:
+            items = saved_scopes(session)
+            scope_id = body.id or ("sc_" + uuid4().hex)
+            item = {"id": scope_id, "name": body.name, "filters": body.filters.model_dump(exclude_none=True)}
+            if body.id is None:
+                if len(items) >= 50:
+                    raise HTTPException(422, "最多可保存 50 个范围")
+                items.append(item)
+            else:
+                index = next((i for i, entry in enumerate(items) if entry["id"] == scope_id), None)
+                if index is None:
+                    raise HTTPException(404, "这个范围已被删除")
+                items[index] = item
+            session.merge(ApplicationState(key=SAVED_SCOPES, value=items))
+        return {"item": item, "items": items}
+
+    @router.put("/api/library/scopes/order")
+    def order_scopes(body: ScopeOrder):
+        with runtime().database.write() as session:
+            by_id = {item["id"]: item for item in saved_scopes(session)}
+            if len(body.ids) != len(by_id) or set(body.ids) != set(by_id):
+                raise HTTPException(409, "范围列表已变化，请重新打开侧栏")
+            items = [by_id[identity] for identity in body.ids]
+            session.merge(ApplicationState(key=SAVED_SCOPES, value=items))
+        return {"items": items}
+
+    @router.delete("/api/library/scopes/{scope_id}")
+    def delete_scope(scope_id: str):
+        with runtime().database.write() as session:
+            items = [item for item in saved_scopes(session) if item["id"] != scope_id]
+            session.merge(ApplicationState(key=SAVED_SCOPES, value=items))
+        return {"items": items}
 
     @router.get("/api/library")
     @local_read(get_runtime)
@@ -388,6 +488,7 @@ def create_router(get_runtime):
         except KeyError as exc:
             raise HTTPException(404, "作品不在当前范围中") from exc
 
+    @router.post("/api/works/{work_id}/preferences")
     @router.patch("/api/works/{work_id}/preferences")
     def preferences(work_id: int, edit: PreferenceEdit):
         try:
@@ -396,11 +497,18 @@ def create_router(get_runtime):
             raise HTTPException(404, "作品不存在") from exc
         return {"ok": True}
 
+    @router.post("/api/bookmarks/sync-recent")
+    def sync_recent_bookmarks():
+        return runtime().bookmarks.request_recent_sync(cooldown=True)
+
     @router.post("/api/works/{work_id}/bookmark")
     def bookmark(work_id: int, edit: BookmarkEdit):
         try:
-            return runtime().bookmarks.submit(work_id, edit.desired, str(edit.request_id),
-                                              expected_account_id=edit.expected_account_id)
+            current = runtime()
+            account = (edit.expected_account_id if edit.expected_account_id is not None
+                       else current.remote.get_account_id())
+            return current.bookmarks.submit(work_id, edit.desired, str(edit.request_id),
+                                             expected_account_id=account)
         except LookupError as exc:
             raise HTTPException(404, "作品不存在") from exc
         except ValueError as exc:

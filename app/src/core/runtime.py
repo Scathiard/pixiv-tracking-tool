@@ -206,6 +206,7 @@ class Runtime:
         self.maintenance = MissingMediaMaintenance(self.database, self.queue,
                                                     remote_available=lambda: self.client is not None)
         self.queue.maintenance = self.maintenance
+        self.queue.on_check_finished = lambda: self.bookmarks.request_recent_sync()
 
     @property
     def client(self):
@@ -285,6 +286,7 @@ class Runtime:
                 raise RuntimeError("图库正在关闭，未启动业务工作者")
             with _startup_phase("bookmark_start"):
                 self.bookmarks.start()
+                self.bookmarks.request_recent_sync()
             with _startup_phase("task_recovery"):
                 self.queue.recover()
             if self._closing.is_set():
@@ -295,6 +297,7 @@ class Runtime:
             # for a browser or delay service readiness until the scan completes.
             with _startup_phase("reading_prepare_start"):
                 self.reading.start()
+            self.library.start_tag_cache()
             self._started = True
 
     def request_stop(self, *, cancel_remote=False):
@@ -303,6 +306,7 @@ class Runtime:
         self.queue.request_stop()
         self.bookmarks.request_stop()
         self.reading.request_stop()
+        self.library.request_tag_cache_stop()
         self.database.reads.request_stop()
         # A replacement runtime can reuse the client's connection. Only actual
         # application exit cancels that client's request/retry boundaries.
@@ -330,6 +334,9 @@ class Runtime:
                 return False
             remaining = None if deadline is None else max(0, deadline - time.monotonic())
             if not self.reading.stop(timeout=remaining):
+                return False
+            remaining = None if deadline is None else max(0, deadline - time.monotonic())
+            if not self.library.stop_tag_cache(timeout=remaining):
                 return False
             remaining = None if deadline is None else max(0, deadline - time.monotonic())
             if not self.wal_maintenance.stop(timeout=remaining):
@@ -399,9 +406,7 @@ class Runtime:
         from uuid import uuid4
         if desired is None:
             current = self.bookmarks.state(work_id)
-            if current["value"] is None:
-                return self.bookmarks.refresh(work_id)
-            desired = not current["value"]
+            desired = current["value"] is not True
         return self.bookmarks.submit(work_id, desired, uuid4().hex)
 
     def media_path(self, relative):

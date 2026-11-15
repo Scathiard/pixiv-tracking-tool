@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from time import monotonic
 
-from .. import config
+from .. import autostart, config
 from ..auth import get_pending_login_url
 from ..core.models import ArchiveIntent, Artist, Asset, RevisionAsset, Work
 from ..core.activity_log import processing_log
@@ -24,6 +24,7 @@ from ..scheduler import interval_snapshot, save_interval
 class SettingsEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     automatic_paused: bool | None = None
+    autostart: bool | None = None
     port: int | None = Field(default=None, ge=1024, le=65535)
     check_interval_minutes: int | None = Field(default=None, ge=1, le=43200)
 
@@ -166,6 +167,7 @@ def create_settings_router(get_runtime):
 
     def snapshot():
         current = runtime()
+        startup = autostart.status()
         status = "logged_in" if current.client is not None else (
             "pending" if get_pending_login_url() else "offline")
         # A GET must not contact Pixiv just to retrieve the current account ID.
@@ -173,6 +175,7 @@ def create_settings_router(get_runtime):
         with diagnostics.span("read.settings.interval"):
             interval = interval_snapshot(current.database)
         return {"version": __version__, "build": __build__,
+            "autostart": startup,
             "login": {"status": status, "account_id": account_id},
             "automatic_paused": current.queue.automatic_paused(),
             "current_port": config.LISTENING_PORT, "next_port": config.PORT,
@@ -224,11 +227,20 @@ def create_settings_router(get_runtime):
         except ValueError as exc:
             raise HTTPException(422, "日志继续读取位置无效，请刷新") from exc
 
+    @router.post("/api/settings")
     @router.patch("/api/settings")
     def edit_settings(edit: SettingsEdit):
-        if edit.automatic_paused is None and edit.port is None and edit.check_interval_minutes is None:
+        if edit.automatic_paused is None and edit.port is None and edit.check_interval_minutes is None and edit.autostart is None:
             raise HTTPException(422, "请选择要修改的设置")
         current = runtime()
+        if edit.autostart is not None:
+            try:
+                autostart.set_enabled(edit.autostart)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(500, "开机自启动设置未能保存，请检查当前用户的系统权限") from exc
+            current.database.reads.advance_generation()
         if edit.port is not None:
             config.set_port(edit.port)
             # Port persistence is outside SQLite, but later GETs still must

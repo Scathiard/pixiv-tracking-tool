@@ -1599,6 +1599,13 @@ class TaskQueue:
             operation.needs_attention = result in ("partial_failure", "failed")
             self._set_operation_state(operation, "finished")
             operation.finished_at = operation.updated_at
+            if operation.kind == "check" and callable(getattr(self, "on_check_finished", None)):
+                # Dispatch only after commit. The callback merely queues work;
+                # network I/O belongs to the bookmark refresh executor.
+                key = ("bookmark_check_sync", id(self))
+                if not session.info.get(key):
+                    session.info[key] = True
+                    event.listen(session, "after_commit", lambda owner: self.on_check_finished(), once=True)
             _task_event("task.parent_settled", operation_id, outcome=result,
                 succeeded_count=combined.get("succeeded", 0), failed_count=combined.get("failed", 0),
                 skipped_count=combined.get("skipped", 0), not_executed_count=combined.get("not_executed", 0),

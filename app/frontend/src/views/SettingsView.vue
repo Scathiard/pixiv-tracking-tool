@@ -8,6 +8,7 @@ import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 defineProps<{galleryMode: string}>()
 interface Settings {
+  autostart?: {supported: boolean; enabled: boolean; executable: string; reason: string}
   login: {status: 'logged_in' | 'offline' | 'pending'; account_id: string | null}
   automatic_paused: boolean; current_port: number; next_port: number; data_root: string
   check_interval_minutes: number; next_check_at?: string | null; lan_urls?: string[]
@@ -34,7 +35,7 @@ const auth = ref<AuthStatus | null>(null), authError = ref('')
 const oauthCode = ref(''), confirmPath = ref(false)
 const logsOpen = ref(false), logsLoading = ref(false), logsError = ref(''), logs = ref<Logs | null>(null)
 const statistics = ref<Statistics | null>(null), statsLoading = ref(false), statsError = ref('')
-const settingsReads = new ReadLifecycle(), logReads = new ReadLifecycle(), statusReads = new ReadLifecycle(), statsReads = new ReadLifecycle()
+const settingsReads = new ReadLifecycle(), logReads = new ReadLifecycle(), statusReads = new ReadLifecycle(), statsReads = new ReadLifecycle(), autostartReads = new ReadLifecycle()
 let retryLogContinuation = false
 let statusTimer = 0, stopped = false
 function loadLogs(continuation = false) {
@@ -69,7 +70,7 @@ function loadStats(refresh = false) {
     statistics.value = value
   }, failure => { statsError.value = failure instanceof Error ? failure.message : '统计暂时无法读取' }, () => { statsLoading.value = false })
 }
-function beginSettingsWrite() { settingsReads.cancel(); loading.value = false; busy.value = true }
+function beginSettingsWrite() { settingsReads.cancel(); autostartReads.cancel(); loading.value = false; busy.value = true }
 function applySettings(value: Settings) {
   settingsReads.cancel()
   if (!stopped) { settings.value = value; loading.value = false }
@@ -79,6 +80,23 @@ async function pause() {
   beginSettingsWrite()
   try { const value = await write<Settings>('/api/settings', {automatic_paused: !settings.value.automatic_paused}, 'PATCH'); applySettings(value); if (!stopped) emit('message', value.automatic_paused ? '后续自动检查已暂停' : '已恢复自动检查') }
   catch (failure) { emit('message', failure instanceof Error ? failure.message : '设置未能保存', true) }
+  finally { busy.value = false }
+}
+function refreshAutostart() {
+  if (stopped || busy.value || !settings.value || document.hidden) return
+  void autostartReads.run('autostart', signal => api<Settings>('/api/settings', {signal}), value => {
+    if (settings.value) settings.value.autostart = value.autostart
+  }, () => { /* Keep the last confirmed setting; the next existing status tick retries. */ })
+}
+async function toggleAutostart() {
+  if (!settings.value?.autostart?.supported || busy.value) return
+  const enabled = !settings.value.autostart.enabled
+  beginSettingsWrite()
+  try {
+    const value = await write<Settings>('/api/settings', {autostart: enabled}, 'PATCH')
+    applySettings(value)
+    if (!stopped) emit('message', enabled ? '已启用开机自启动' : '已关闭开机自启动')
+  } catch (failure) { emit('message', failure instanceof Error ? failure.message : '开机自启动设置未能保存', true) }
   finally { busy.value = false }
 }
 async function savePort() {
@@ -126,6 +144,7 @@ function pollStatus() {
     auth.value = value; authError.value = ''
     if (value.logged_in && !previous && !busy.value) void load()
   }, failure => { authError.value = failure instanceof Error ? failure.message : '连接状态暂时无法读取' }, () => {
+    refreshAutostart()
     if (!stopped) statusTimer = window.setTimeout(pollStatus, 3000)
   })
 }
@@ -144,8 +163,8 @@ async function changePath() {
   } catch (failure) { emit('message', failure instanceof Error ? failure.message : '数据目录未能更新', true) }
   finally { busy.value = false }
 }
-onMounted(() => { theme.value = document.body.dataset.theme === 'light' ? 'light' : 'dark'; void load(); void loadStats(); void pollStatus() })
-onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads.dispose(); logReads.dispose(); statusReads.dispose(); statsReads.dispose() })
+onMounted(() => { theme.value = document.body.dataset.theme === 'light' ? 'light' : 'dark'; void load(); void loadStats(); void pollStatus(); window.addEventListener('focus', refreshAutostart); document.addEventListener('visibilitychange', refreshAutostart) })
+onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads.dispose(); logReads.dispose(); statusReads.dispose(); statsReads.dispose(); autostartReads.dispose(); window.removeEventListener('focus', refreshAutostart); document.removeEventListener('visibilitychange', refreshAutostart) })
 </script>
 <template>
   <section class="settings-page"><template v-if="sourcesOpen"><button class="text-link" @click="openSources(false)">← 返回设置</button><h1 class="sources-title">主站已无法访问</h1><SourceStatusOverview /></template><template v-else><div class="settings-heading"><h1>设置</h1><p class="sublead">管理连接、自动检查和本地存储。</p></div>
@@ -158,6 +177,8 @@ onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads
       <div class="settings-card settings-stack"><div><h3>手动管理</h3><p>核对画师主页和作品来源，检查已有存档、更新资料与收藏状态，并补齐可取得的缺项；已存内容继续保留。</p></div><div class="settings-controls wrap"><button class="primary" @click="emit('task', 'reconcile')">检查并补齐图库</button></div></div>
       <SourceStatusOverview summary @open="openSources(true)" />
       <div class="settings-card settings-stack"><div class="setting-top"><div><h3>处理日志</h3><p>查看最近的后台处理与失败原因，内容只读。</p></div><button :aria-expanded="logsOpen" @click="toggleLogs">{{ logsOpen ? '收起日志' : '查看日志' }}</button></div><div v-if="logsOpen" class="settings-log"><div class="settings-controls"><button :disabled="logsLoading" @click="loadLogs()">{{ logsLoading ? '正在读取…' : '刷新日志' }}</button></div><p v-if="logsError" class="error" role="alert">{{ logsError }} <button :disabled="logsLoading" @click="loadLogs(retryLogContinuation)">重试</button></p><p v-else-if="!logs && logsLoading" class="muted">正在读取处理日志…</p><template v-else-if="logs"><pre v-if="logs.lines.length">{{ logs.lines.join('\n') }}</pre><p v-else class="muted">暂无处理记录。</p><p v-if="logs.truncated" class="muted">仅显示最近任务的记录。</p><p v-if="!logs.details_complete" class="muted">详细记录尚未读完，可继续读取。</p><button v-if="logs.next_cursor" :disabled="logsLoading" @click="loadLogs(true)">{{ logsLoading ? '正在读取…' : '继续读取' }}</button></template></div></div>
+      <h2 class="settings-section-title">日常运行</h2>
+      <div class="settings-card"><div><h3>开机自启动</h3><p>{{ settings.autostart?.reason || '登录 Windows 后自动启动当前 PixivTracker。' }}</p></div><button role="switch" aria-label="开机自启动" :aria-checked="!!settings.autostart?.enabled" :disabled="busy || !settings.autostart?.supported" @click="toggleAutostart">{{ settings.autostart?.enabled ? '已开启' : '已关闭' }}</button></div>
       <h2 class="settings-section-title">本地存储</h2>
       <div class="settings-card settings-stack"><div class="setting-top"><div><h3>图库位置</h3><p v-if="statistics">{{ statistics.stats.artists }} 位画师 · {{ statistics.stats.works }} 件作品 · {{ statistics.stats.registered_originals ?? statistics.stats.downloaded_pages }} 项原件已登记</p><p v-else class="muted">{{ statsLoading ? '正在统计图库…，其他设置可正常使用。' : '尚未取得图库统计。' }}</p></div><button :disabled="statsLoading" @click="loadStats(true)">{{ statsLoading ? '正在统计…' : '刷新统计' }}</button></div><template v-if="statistics"><p class="stats-detail">原件已核验 {{ statistics.stats.verified_originals ?? statistics.stats.downloaded_pages }} 项 · 缺失 {{ statistics.stats.missing_originals ?? 0 }} 项 · 待核验 {{ statistics.stats.unverified_originals ?? 0 }} 项</p><p class="stats-detail">统计更新于 {{ nextCheck(statistics.calculated_at) }}；显示该时刻的统计，可手动刷新。</p></template><p v-if="statsError" class="error" role="alert">统计读取失败：{{ statsError }}{{ statistics ? '；保留上次统计。' : '；不影响设置保存。' }}</p><p class="stats-detail">统计当前默认版本：登记表示已有本地路径；核验表示文件已经检查。历史版本和动图预览不重复计数。</p><div class="path-display">{{ settings.data_root }}</div><div class="settings-controls"><button @click="browsePath"><Icon name="folder" />选择目录</button><span v-if="pendingPath" class="muted">{{ pendingPath }}</span><button v-if="pendingPath" :disabled="busy" @click="confirmPath = true">迁移到这里</button></div></div>
       <div class="settings-card"><div><h3>访问端口</h3><p>当前使用 {{ settings.current_port }}；修改后重启程序才会生效。</p></div><div class="settings-controls"><input v-model="port" type="number" min="1024" max="65535" aria-label="下次启动端口"><button :disabled="busy" @click="savePort">保存端口</button></div></div>

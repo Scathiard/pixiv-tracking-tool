@@ -86,6 +86,7 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
                 await asyncio.to_thread(current.bookmarks.reconcile_pending)
                 if current.client is not installed_client or application.state.runtime is not current:
                     return
+                current.bookmarks.request_recent_sync()
                 application.state.login_error = None
                 if schedule and not application.state.stopping:
                     start_scheduler(current)

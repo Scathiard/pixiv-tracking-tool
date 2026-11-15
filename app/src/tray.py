@@ -5,6 +5,7 @@ import webbrowser
 from pathlib import Path
 from PIL import Image
 import pystray
+from . import autostart
 from .core import diagnostics, lifecycle
 from .core.stdio_log import open_stdio_log
 
@@ -32,6 +33,17 @@ def _open_gallery():
 def _open_settings():
     from src.config import LISTENING_PORT as PORT
     webbrowser.open_new(f"http://localhost:{PORT}/settings")
+
+
+def _toggle_autostart(icon, item):
+    try:
+        autostart.set_enabled(not autostart.is_enabled())
+        icon.update_menu()
+    except (OSError, ValueError) as exc:
+        try:
+            icon.notify(f"开机自启动设置未能保存：{exc}", "Pixiv Tracker")
+        except Exception:
+            pass
 
 
 def _quit_app(icon: pystray.Icon):
@@ -70,6 +82,9 @@ def _create_icon():
     menu = pystray.Menu(
         pystray.MenuItem("打开 Pixiv 画廊", _open_gallery, default=True),
         pystray.MenuItem("设置", _open_settings),
+        pystray.MenuItem("开机自启动", _toggle_autostart,
+                        checked=lambda item: autostart.is_enabled() if autostart.is_supported() else False,
+                        enabled=lambda item: autostart.is_supported()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("退出", _quit_app),
     )

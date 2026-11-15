@@ -170,6 +170,7 @@ class PixivClient:
     _lock = threading.Lock()
     _api_cooldown_until = 0.0
     _bookmark_cooldown_until = 0.0
+    _explicit_api_cooldown_until = 0.0
 
     def __init__(self):
         self._stopping = threading.Event()
@@ -328,7 +329,7 @@ class PixivClient:
             r = self._do_post(endpoint, headers, data)
         except requests.RequestException as exc:
             raise PixivRequestError(None, "Pixiv 操作结果未确认，请稍后核对",
-                retryable=False, failure_code="api_write_unconfirmed") from exc
+                retryable=True, failure_code="api_write_unconfirmed") from exc
         self._check_identity(identity)
         self._note_api_limit(r)
         resp = _checked_response(r)
@@ -379,7 +380,7 @@ class PixivClient:
             "User-Agent": "PixivIOSApp/7.19.1 (iOS 16.7.2; iPhone14,2)",
         }
 
-    def write_bookmark(self, illust_id, desired, account_id):
+    def write_bookmark(self, illust_id, desired, account_id, *, _retry=False):
         """Capture identity and bearer together, then issue exactly one POST."""
         identity = self.identity_generation()
         headers = self._bound_headers(account_id)
@@ -388,7 +389,7 @@ class PixivClient:
         data = {"illust_id": illust_id}
         if desired:
             data["restrict"] = "public"
-        self._bookmark_throttle()
+        self._bookmark_write_throttle(_retry)
         self._check_identity(identity)
         try:
             response = self._do_post(endpoint, headers, data)
@@ -408,16 +409,20 @@ class PixivClient:
             if refreshed:
                 headers = self._bound_headers(account_id)
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
-                self._bookmark_throttle()
+                self._bookmark_write_throttle(_retry)
                 self._check_identity(identity)
                 try:
                     response = self._do_post(endpoint, headers, data)
                 except requests.RequestException as exc:
                     raise PixivRequestError(None, "Pixiv 收藏结果未确认，请稍后核对",
-                        retryable=False, failure_code="api_write_unconfirmed") from exc
+                        retryable=True, failure_code="api_write_unconfirmed") from exc
                 self._check_identity(identity)
                 self._note_bookmark_limit(response)
                 self._note_api_limit(response)
+        if response.status_code == 200:
+            # Pixiv's successful write response is the acknowledgement. Detail
+            # replicas may lag; no additional read or JSON fact is required.
+            return {"ok": True}
         result = _checked_response(response)
         self._note_api_limit(response, result)
         if "error" in result:
@@ -427,6 +432,34 @@ class PixivClient:
                     retryable=True, failure_code="api_rate_limit")
             raise PixivRequestError(response.status_code, "Pixiv 拒绝了此次收藏操作")
         return result
+
+    def retry_write_bookmark(self, illust_id, desired, account_id):
+        """The service owns the bounded retry count and interruptible delay."""
+        return self.write_bookmark(illust_id, desired, account_id, _retry=True)
+
+    def _bookmark_write_throttle(self, retrying):
+        if not retrying:
+            try:
+                return self._bookmark_throttle()
+            except PixivRequestError as exc:
+                exc.request_sent = False
+                raise
+        # Only an already-dispatched, bounded user write may bypass the local
+        # 60s recovery default. Explicit server Retry-After still gates it;
+        # ordinary API callers retain their existing global admission policy.
+        cls = type(self)
+        with _remote_lock(cls._lock, reason="bookmark_write_retry"):
+            now = time.monotonic()
+            if now < cls._explicit_api_cooldown_until:
+                error = PixivRequestError(None, "Pixiv 要求稍后重试收藏", retryable=True,
+                    retry_after=cls._explicit_api_cooldown_until - now, failure_code="api_rate_limit")
+                error.request_sent = False
+                raise error
+            delay = max(0, cls._last_request + _MIN_INTERVAL - now)
+            cls._last_request = max(now, cls._last_request + _MIN_INTERVAL)
+        if delay and self._stopping.wait(delay):
+            raise ShutdownRequested()
+        self._checkpoint()
 
     def read_bookmark_bound(self, illust_id, account_id):
         """One throttled read using the captured account's token."""
@@ -500,6 +533,10 @@ class PixivClient:
         seconds = max(60, retry_after_seconds(getattr(response, "headers", None)) or 0)
         # Local recovery timing is an engineering default, not a Pixiv quota.
         with _remote_lock(cls._lock, reason="api_cooldown_update"):
+            explicit = retry_after_seconds(getattr(response, "headers", None))
+            if explicit is not None:
+                cls._explicit_api_cooldown_until = max(cls._explicit_api_cooldown_until,
+                    time.monotonic() + explicit)
             cls._api_cooldown_until = max(cls._api_cooldown_until,
                                           time.monotonic() + seconds)
             _remote_event("remote.cooldown_updated", reason="api_rate_limit", expected_delay_seconds=seconds)
@@ -508,6 +545,18 @@ class PixivClient:
         """收藏作品。restrict: 'public'=公开, 'private'=私有。"""
         return self._post("/v2/illust/bookmark/add",
                           {"illust_id": illust_id, "restrict": restrict}, retry_token=False)
+
+    def get_user_bookmarks(self, user_id, restrict="public", max_bookmark_id=None):
+        """Return one page of the user's public bookmark feed and its cursor."""
+        from urllib.parse import parse_qs, urlparse
+        params = {"user_id": str(user_id), "restrict": restrict}
+        if max_bookmark_id is not None:
+            params["max_bookmark_id"] = max_bookmark_id
+        result = self._get("/v1/user/bookmarks/illust", params)
+        next_url = result.get("next_url")
+        cursor = (parse_qs(urlparse(next_url).query).get("max_bookmark_id", [None])[0]
+                  if isinstance(next_url, str) else None)
+        return {"items": result.get("illusts", []), "next_max_bookmark_id": cursor}
 
     def delete_bookmark(self, illust_id):
         """取消收藏。"""

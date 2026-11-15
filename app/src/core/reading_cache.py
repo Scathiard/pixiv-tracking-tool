@@ -158,7 +158,8 @@ class ReadingPreparation:
 
     @staticmethod
     def _memory_scope(filters):
-        return not (filters.show_hidden or filters.recent or filters.q.strip()
+        return not (filters.ratings is not None or filters.sort in ("rating_desc", "rating_asc")
+            or filters.show_hidden or filters.recent or filters.q.strip()
             or filters.tags is not None or filters.tags_exclude is not None
             or filters.posted_after is not None or filters.posted_before is not None)
 
