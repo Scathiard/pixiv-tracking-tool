@@ -238,14 +238,15 @@ def compact_bloated_task_history(
             else:
                 winner_ops, winner_items = set(), set()
 
+        if item_count <= item_threshold or has_unfinished:
+            return None
+
         if not has_pj_idx:
             with database.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "CREATE INDEX IF NOT EXISTS ix_publication_journal_operation_item_id "
                     "ON publication_journal (operation_item_id)"
                 )
-        if item_count <= item_threshold or has_unfinished:
-            return None
 
         if progress:
             progress("正在清理历史冗余任务记录并收缩本地数据库")

@@ -1,72 +1,43 @@
-"""Local catalogue operations. No authentication, scheduler, or HTTP dependency."""
+"""Gallery filtering, sorting, cursor pagination, artist views, and preference updates."""
 from __future__ import annotations
 
-from contextlib import nullcontext
-from collections import OrderedDict
-from dataclasses import asdict, dataclass, replace
 import base64
-import gzip
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
-from pathlib import PurePosixPath
-from threading import Event, Lock, Thread
-from urllib.parse import quote
+import sys
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
 
-from sqlalchemy import Integer, String, and_, case, cast, event, func, literal, or_, select
-from sqlalchemy.orm import aliased, defer, joinedload, load_only, selectinload
+from sqlalchemy import Integer, String, and_, cast, func, literal, or_, select, tuple_
+from sqlalchemy.orm import aliased, defer, load_only, selectinload
 
-from ..security import sanitize_caption
-
-from .archive_state import work_states
-from .read_projection import CursorExpired
-from .read_control import cache_after_read, current_read, track_read_stage
-from .read_snapshot_cache import ReadSnapshotCache
-from . import diagnostics
-from .tag_translations import tag_details
-from .source_status import ARTIST_PREFIX, availability_snapshot
-from .catalogue_revision import catalogue_revision
-from .revision_views import selected_snapshots, media_maps, apply_snapshot
-from .models import (
-    ApplicationState, ArchiveIntent, Artist, Asset, BookmarkOperation, Derivative, LocalPreference, RemoteBookmark,
-    TrackingPolicy, Work, WorkTag, WorkRevision, RevisionAsset, RevisionDerivative, utcnow,
+from ...security import sanitize_caption
+from .. import diagnostics
+from ..archive_state import work_states
+from ..catalogue_revision import catalogue_revision
+from ..models import (
+    ArchiveIntent,
+    Artist,
+    BookmarkOperation,
+    LocalPreference,
+    RemoteBookmark,
+    TrackingPolicy,
+    Work,
+    WorkTag,
+    utcnow,
 )
+from ..read_control import track_read_stage
+from ..read_projection import CursorExpired
+from ..revision_views import apply_snapshot, media_maps, selected_snapshots
+from ..source_status import availability_snapshot
+from ..tag_translations import tag_details
 
-_TAG_CACHE_INIT = Lock()
 
-
-_TAG_TRANSLATIONS_KEY = "cache:tag_translations_v1"
-_TAG_COUNTS_KEY = "cache:tag_counts_v1"
-
-
-def update_tag_translation_cache(session, database, records, ceiling):
-    """Merge already validated positive observations in the archive transaction."""
-    if not records:
-        return
-    row = session.get(ApplicationState, _TAG_TRANSLATIONS_KEY)
-    value = row.value if row is not None and isinstance(row.value, dict) else {}
-    merged = dict(value.get("records", {}))
-    def stamp(record):
-        try:
-            checked = datetime.fromisoformat(record.get("checked_at", ""))
-            return (checked.replace(tzinfo=timezone.utc) if checked.tzinfo is None else checked).timestamp()
-        except (AttributeError, TypeError, ValueError, OverflowError, OSError):
-            return float('-inf')
-    changed = {name: record for name, record in records.items()
-               if merged.get(name) != record and stamp(record) >= stamp(merged.get(name))}
-    if not changed:
-        return
-    merged.update(changed)
-    payload = {**value, "records": merged,
-               "built_from_ceiling": max(value.get("built_from_ceiling", 0), ceiling),
-               "complete": value.get("complete", False)}
-    if row is None:
-        session.add(ApplicationState(key=_TAG_TRANSLATIONS_KEY, value=payload))
-    else:
-        row.value = payload
-    # Publish only after commit. A rolled-back observation cannot enter memory.
-    event.listen(session, "after_commit", lambda committed: setattr(database, "_tag_translations_memo",
-        (committed.info['catalogue_change_generation'], payload["records"], payload["complete"])), once=True)
+def _now():
+    pkg = sys.modules.get(__package__) if __package__ else None
+    fn = getattr(pkg, "utcnow", None) if pkg is not None else None
+    return fn() if callable(fn) else utcnow()
 
 
 @dataclass(frozen=True)
@@ -97,6 +68,7 @@ class LibraryFilter:
 
 
 def media_url(relative):
+    from urllib.parse import quote
     return "/images/" + quote(relative, safe="/") if relative else None
 
 
@@ -116,18 +88,13 @@ def remote_availability(work, account_id=None):
     return availability_snapshot(value, account_id)
 
 
-class Library:
-    def __init__(self, database):
-        self.database = database
-        self.account_id = None
-        self.bookmarks = None
-
+class GalleryQueryMixin:
     @staticmethod
     def _statement(filters, ceiling, *, for_count=False):
         # The integer PK range otherwise makes SQLite read wide Work table
         # pages for a default count. Counts can scan the existing covering Pixiv
         # ID index instead; row selection and navigation retain their PK range.
-        upper_id = cast(Work.id, Integer) if for_count else Work.id
+        upper_id = cast_upper(for_count)
         # Resolve the small deletion-intent set through the unique Pixiv ID
         # index. Candidate rows can then be checked using IDs already present
         # in the sort index, without reading each skipped Work's metadata.
@@ -168,7 +135,7 @@ class Library:
             statement = statement.where(Work.id.in_(select(RemoteBookmark.work_id).where(
                 RemoteBookmark.value.is_(True))))
         if filters.recent:
-            reference = filters.as_of or utcnow()
+            reference = filters.as_of or _now()
             statement = statement.where(Work.downloaded_at >= reference - timedelta(days=30),
                                         Work.downloaded_at <= reference)
         if filters.posted_after is not None:
@@ -189,9 +156,9 @@ class Library:
     @staticmethod
     def _order(filters):
         if filters.sort == "rating_desc":
-            return Library._rating_score().desc(), Work.posted_at.desc(), Work.id.desc()
+            return GalleryQueryMixin._rating_score().desc(), Work.posted_at.desc(), Work.id.desc()
         if filters.sort == "rating_asc":
-            return Library._rating_score().asc(), Work.posted_at.asc(), Work.id.asc()
+            return GalleryQueryMixin._rating_score().asc(), Work.posted_at.asc(), Work.id.asc()
         if filters.sort == "title":
             return func.lower(Work.title).asc(), Work.id.asc()
         if filters.sort == "oldest":
@@ -207,7 +174,7 @@ class Library:
 
     @staticmethod
     def _load_display_metadata(session, works, *, detail=False):
-        from .display_metadata import read
+        from ..display_metadata import read
         works = list(works)
         metadata = read(session, [work.id for work in works], include_translations=detail)
         for work in works:
@@ -235,7 +202,7 @@ class Library:
         return result
 
     def _bookmark_view(self, work, operation=None):
-        from .bookmarks import bookmark_snapshot
+        from ..bookmarks import bookmark_snapshot
         # SQL projection is deliberately independent of the bookmark service's
         # memory lock. Add current-account freshness only after returning the
         # read connection, so it cannot form a connection/lock cycle.
@@ -302,7 +269,7 @@ class Library:
                         Artist.account.contains(q.strip(), autoescape=True)))
                     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
                 else:
-                    from .source_read_projection import artist_count
+                    from ..source_read_projection import artist_count
                     total = artist_count(session.connection())
                 statement = statement.order_by(Artist.name, Artist.id).offset(offset)
                 if limit is not None:
@@ -317,7 +284,7 @@ class Library:
                 statement = statement.where(or_(Artist.name.contains(q.strip(), autoescape=True),
                     Artist.account.contains(q.strip(), autoescape=True)))
             if not q.strip():
-                from .source_read_projection import artist_count
+                from ..source_read_projection import artist_count
                 total = artist_count(session.connection())
             else:
                 # Explicit name/account search retains its scope-dependent count.
@@ -339,7 +306,7 @@ class Library:
             return self._artist_views(session, [artist])[0]
 
     def _artist_views(self, session, artists):
-        from .source_read_projection import artist_totals, recent_ids
+        from ..source_read_projection import artist_totals, recent_ids
         ids = [artist.id for artist in artists]
         availability = self._artist_availability(session, artists)
         totals = artist_totals(session.connection(), ids)
@@ -388,7 +355,7 @@ class Library:
             if artist.policy is None:
                 artist.policy = TrackingPolicy(mode=mode)
             else:
-                artist.policy.mode, artist.policy.updated_at = mode, utcnow()
+                artist.policy.mode, artist.policy.updated_at = mode, _now()
             session.info['catalogue_data_changed'] = True
 
     def set_preferences(self, work_id, *, hidden=None, rating=None):
@@ -407,7 +374,7 @@ class Library:
                 # Existing v0005 triggers predate rating-based scopes. Publish
                 # this membership/order change with the same commit as the score.
                 if session.info.get('read_projection_writer'):
-                    from .read_projection import mark_dirty
+                    from ..read_projection import mark_dirty
                     mark_dirty(session.connection(), "generation", "catalogue")
 
     def _hydrate_window(self, session, window_ids, *, compact=False):
@@ -458,7 +425,7 @@ class Library:
 
     def _hydrate_cards(self, session, window_ids):
         """Draw a default gallery window without hydrating wide source entities."""
-        from .gallery_card_projection import read_cards, card_view
+        from ..gallery_card_projection import card_view, read_cards
         with track_read_stage("library_works"):
             by_id = read_cards(session, window_ids)
             works = [by_id[identity] for identity in window_ids]
@@ -519,7 +486,7 @@ class Library:
 
     @staticmethod
     def _encode_cursor(filters, generation, ceiling, work_id, key):
-        value = {"v": 1, "filter": Library._filter_key(filters), "generation": generation,
+        value = {"v": 1, "filter": GalleryQueryMixin._filter_key(filters), "generation": generation,
                  "ceiling": ceiling, "id": work_id, "key": key,
                  "as_of": filters.as_of.isoformat() if filters.as_of else None}
         return base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":"),
@@ -558,7 +525,7 @@ class Library:
                     or type(value.get("generation")) is not int
                     or not 0 <= value["generation"] <= generation
                     or not isinstance(value.get("key"), str)
-                    or value.get("filter") != Library._filter_key(filters)
+                    or value.get("filter") != GalleryQueryMixin._filter_key(filters)
                     or ceiling is not None and value["ceiling"] != ceiling):
                 raise ValueError()
         except (ValueError, TypeError, UnicodeError, KeyError) as exc:
@@ -650,7 +617,7 @@ class Library:
     @staticmethod
     def _seek_key(filters):
         if filters.sort in ("rating_desc", "rating_asc"):
-            return func.printf("%d:%s", Library._rating_score(), func.coalesce(cast(Work.posted_at, String), ""))
+            return func.printf("%d:%s", GalleryQueryMixin._rating_score(), func.coalesce(cast(Work.posted_at, String), ""))
         if filters.sort == "title":
             return func.lower(Work.title)
         field = Work.downloaded_at if filters.sort == "added" else Work.posted_at
@@ -718,7 +685,6 @@ class Library:
                    + f" ORDER BY seek_key {order}, o.work_id {order} LIMIT ?")
             rows = session.connection().exec_driver_sql(sql, (*args, limit)).all()
         else:
-            from sqlalchemy import tuple_
             key = self._seek_key(filters)
             statement = self._statement(filters, ceiling).with_only_columns(Work.id, key)
             if boundary is not None:
@@ -778,12 +744,12 @@ class Library:
         use O(log N + K) indexed seeks and O(1) maintained counts. Other filters
         keep their complete semantics, but advertise on-demand scan cost.
         """
-        from .read_projection import session_generation, common_count
+        from ..read_projection import common_count, session_generation
         if type(limit) is not int or not 1 <= limit <= 500 or direction not in ("next", "previous"):
             raise ValueError("游标分页范围不合法")
         if filters.as_of is None:
             stamp = self.cursor_reference(cursor) if cursor else None
-            filters = replace(filters, as_of=datetime.fromisoformat(stamp) if stamp else utcnow())
+            filters = replace(filters, as_of=datetime.fromisoformat(stamp) if stamp else _now())
         with nullcontext(_session) if _session is not None else self.database.read() as session:
             generation = session_generation(session)
             decoded = self._decode_cursor(cursor, filters, generation, ceiling) if cursor else None
@@ -820,7 +786,7 @@ class Library:
         else:
             self._refresh_bookmarks(views, works, operations)
         return {"items": views, "total": total, "offset": 0, "ceiling": ceiling,
-                "as_of": (filters.as_of or utcnow()).isoformat(), "catalogue_revision": revision,
+                "as_of": (filters.as_of or _now()).isoformat(), "catalogue_revision": revision,
                 "performance": "indexed_seek" if indexed else "on_demand_scan",
                 "count_mode": "indexed" if indexed else "on_demand",
                 "continuation_rebased": bool(decoded and decoded["generation"] != generation), **metadata}
@@ -829,10 +795,10 @@ class Library:
 
     def cursor_neighbors(self, work_id, filters=LibraryFilter(), *, ceiling=None, cursor=None,
                          from_cursor=None, from_direction="next", _session=None):
-        from .read_projection import session_generation
+        from ..read_projection import session_generation
         if filters.as_of is None:
             stamp = self.cursor_reference(cursor) if cursor else None
-            filters = replace(filters, as_of=datetime.fromisoformat(stamp) if stamp else utcnow())
+            filters = replace(filters, as_of=datetime.fromisoformat(stamp) if stamp else _now())
         with nullcontext(_session) if _session is not None else self.database.read() as session:
             generation = session_generation(session)
             decoded = self._decode_cursor(cursor, filters, generation, ceiling) if cursor else None
@@ -960,8 +926,8 @@ class Library:
 
     def query(self, filters=LibraryFilter(), *, offset=0, limit=100, ceiling=None, compact=False):
         """Explicit numeric jump compatibility; deep OFFSET is O(offset + K)."""
-        filters = replace(filters, as_of=filters.as_of or utcnow())
-        from .read_projection import session_generation, common_count
+        filters = replace(filters, as_of=filters.as_of or _now())
+        from ..read_projection import common_count, session_generation
         if offset < 0 or not 1 <= limit <= 500:
             raise ValueError("分页范围不合法")
         with self.database.read() as session:
@@ -994,7 +960,7 @@ class Library:
         """Counts do not hydrate any artwork, assets, or processing history."""
         with self.database.read() as session:
             ceiling = ceiling if ceiling is not None else session.scalar(select(func.max(Work.id))) or 0
-            filters = replace(filters, as_of=filters.as_of or utcnow())
+            filters = replace(filters, as_of=filters.as_of or _now())
             result = {"ceiling": ceiling, "as_of": filters.as_of.isoformat(),
                       "catalogue_revision": catalogue_revision(session), "performance": "on_demand_exact"}
             base = replace(filters, favorites=False, recent=False)
@@ -1010,772 +976,7 @@ class Library:
                 result[name] = counts_by_filter[scope]
             return result
 
-    def reading_manifest(self, filters=LibraryFilter(), *, ceiling=None):
-        with self.database.read() as session:
-            return self._reading_manifest(session, filters, ceiling)
 
-    def reading_manifest_snapshot(self, filters, *, ceiling=None):
-        """Complex scopes keep their existing SQL semantics and snapshot fence."""
-        from .read_projection import session_generation
-        with self.database.read() as session:
-            return session_generation(session), self._reading_manifest(session, filters, ceiling)
-
-    def reading_basis(self, work_ids=None):
-        """Read only ordering and shape fields, then release the SQL snapshot.
-
-        Full startup scans each narrow source once. Updates use primary-key
-        lookups, including absent IDs so deleted members can be removed.
-        """
-        from .read_projection import session_generation, ProjectionUnavailable
-        from .read_control import current_read
-        with self.database.read() as session:
-            generation = session_generation(session)
-            connection = session.connection()
-            order_sql = ("SELECT work_id,visible,artist_id,work_type,favorite,"
-                         "order_key,title_key,added_key FROM read_work_order")
-            shape_sql = "SELECT id,default_revision_id,type,page_count FROM works"
-            if work_ids is None:
-                orders = connection.exec_driver_sql(order_sql).all()
-                shapes = connection.exec_driver_sql(
-                    shape_sql + " INDEXED BY ix_works_settings_shape").all()
-            else:
-                ids = tuple(work_ids)
-                orders, shapes = [], []
-                for offset in range(0, len(ids), 400):
-                    batch = ids[offset:offset + 400]
-                    marks = ",".join("?" for _ in batch)
-                    orders.extend(connection.exec_driver_sql(
-                        order_sql + f" WHERE work_id IN ({marks})", batch).all())
-                    shapes.extend(connection.exec_driver_sql(
-                        shape_sql + f" WHERE id IN ({marks})", batch).all())
-        # No sorting or object construction while holding a read connection.
-        shape_map = {row[0]: row for row in shapes}
-        result = {}
-        budget = current_read.get()
-        for index, row in enumerate(orders):
-            if budget is not None and index % 256 == 0:
-                budget.checkpoint()
-            shape = shape_map.get(row[0])
-            if shape is None:
-                raise ProjectionUnavailable("阅读范围投影与作品记录不一致")
-            result[row[0]] = (*row, shape[1], 1 if shape[2] == "ugoira" else max(1, shape[3]))
-        return generation, result
-
-    def _reading_manifest(self, session, filters, ceiling):
-        ceiling = ceiling if ceiling is not None else session.scalar(select(func.max(Work.id))) or 0
-        if self._fast_scope(filters) is not None or self._order_projection_applicable(filters):
-            # Preserve the session's sequential contract without following
-            # the sort index back to every wide source Work row.
-            ordered_ids, boundary = [], None
-            while True:
-                rows = self._seek_rows(session, filters, ceiling, boundary=boundary, limit=480)
-                ordered_ids.extend(row[0] for row in rows)
-                if len(rows) < 480:
-                    break
-                boundary = rows[-1]
-            if not ordered_ids:
-                return []
-            selected = set(ordered_ids)
-            # INTEGER PRIMARY KEY is the implicit rowid stored in this
-            # existing covering index. Scan it once, not once per ID batch.
-            shapes = {row[0]: {"work_id": row[0], "revision_id": row[1],
-                "page_count": 1 if row[2] == "ugoira" else max(1, row[3])}
-                for row in session.connection().exec_driver_sql(
-                    "SELECT id,default_revision_id,type,page_count FROM works "
-                    "INDEXED BY ix_works_settings_shape WHERE id<=?", (ceiling,))
-                if row[0] in selected}
-            if len(shapes) != len(ordered_ids):
-                from .read_projection import ProjectionUnavailable
-                raise ProjectionUnavailable("阅读范围投影与作品记录不一致")
-            return [shapes[identity] for identity in ordered_ids]
-        pages = case((Work.type == "ugoira", 1), else_=Work.page_count)
-        statement = self._statement(filters, ceiling).with_only_columns(Work.id,
-            Work.default_revision_id, pages).order_by(*self._order(filters))
-        return [{"work_id": row[0], "revision_id": row[1], "page_count": max(1, row[2])}
-                for row in session.execute(statement)]
-
-    @staticmethod
-    def _revision_archive(session, snapshot):
-        from .projection_maintenance import read_revision_state
-        return read_revision_state(session, snapshot.id)
-
-    @staticmethod
-    def _raw_revision_archive(session, snapshot):
-        total = 2 if snapshot.type == "ugoira" else snapshot.page_count
-        required = RevisionAsset.role.in_(("ugoira_zip", "ugoira_timing")) if snapshot.type == "ugoira" else and_(
-            RevisionAsset.role == "image", RevisionAsset.page_index < snapshot.page_count)
-        bad = or_(Asset.state.in_(("missing", "failed", "invalid", "mismatch", "corrupt")),
-                  Asset.relative_path.is_(None), Asset.relative_path == "")
-        count, verified, missing = session.execute(select(func.count(), func.sum(case((and_(Asset.state == "verified", ~bad), 1), else_=0)),
-            func.sum(case((bad, 1), else_=0))).select_from(RevisionAsset).join(Asset, Asset.id == RevisionAsset.asset_id).where(
-                RevisionAsset.revision_id == snapshot.id, required)).one()
-        missing = (missing or 0) + max(0, total - count)
-        verified = verified or 0
-        unknown = max(0, total - verified - missing)
-        return {"state": "partial" if missing else "unknown" if unknown else "complete",
-                "total": total, "verified": verified, "missing": missing, "unknown": unknown}
-
-    def reading_window(self, requests, *, _session=None, _bookmark_updates=None):
-        """Materialize a bounded set of immutable-version image slots in batches."""
-        if sum(request["page_limit"] for request in requests) > 120:
-            raise ValueError("阅读窗口过大")
-        ids = list({request["work_id"] for request in requests})
-        with nullcontext(_session) if _session is not None else self.database.read() as session:
-            works = {work.id: work for work in session.scalars(select(Work).where(
-                Work.id.in_(ids), ~select(ArchiveIntent.pixiv_illust_id).where(
-                    ArchiveIntent.pixiv_illust_id == Work.pixiv_illust_id,
-                    ArchiveIntent.mode == "suppressed").exists()).options(
-                        load_only(Work.id, Work.pixiv_illust_id, Work.artist_id, Work.title, Work.type,
-                            Work.page_count, Work.x_restrict, Work.default_revision_id, Work.latest_revision_id,
-                            raiseload=True), selectinload(Work.artist).load_only(Artist.name),
-                        selectinload(Work.bookmark), selectinload(Work.preference).load_only(LocalPreference.rating)))}
-            self._load_display_metadata(session, works.values())
-            explicit = {request["work_id"]: request["revision_id"] for request in requests}
-            snapshots = selected_snapshots(session, works.values(), explicit, compact=True)
-            ranges = {}
-            for request in requests:
-                start, end = request["page_offset"], request["page_offset"] + request["page_limit"]
-                if request["work_id"] in ranges:
-                    first, last = ranges[request["work_id"]]
-                    start, end = min(first, start), max(last, end)
-                ranges[request["work_id"]] = (start, end)
-            assets, derived = media_maps(session, works.values(), snapshots, ranges=ranges)
-            states, revision = work_states(session, works.values())
-            operations = self._bookmark_operations(session, ids)
-            views = {work.id: apply_snapshot({"title": work.title, "artist_id": work.artist_id,
-                "artist_name": work.artist.name, "pixiv_id": work.pixiv_illust_id, "type": work.type,
-                "page_count": work.page_count, "x_restrict": work.x_restrict, "rating": work.preference.rating if work.preference else 0,
-                "bookmark": self._bookmark_view(work, operations.get(work.id)),
-                "availability": remote_availability(work, self.account_id)}, work,
-                snapshots.get(work.id), compact=True) for work in works.values()}
-            items = []
-            for request in requests:
-                work = works.get(request["work_id"])
-                if work is None:
-                    continue
-                snapshot = snapshots.get(work.id)
-                if request["revision_id"] is not None and (snapshot is None or snapshot.id != request["revision_id"]):
-                    continue
-                view = views[work.id]
-                count = 1 if view["type"] == "ugoira" else view["page_count"]
-                state = states[work.id]
-                if snapshot and snapshot.id != work.default_revision_id:
-                    state = {**state, "archive": self._revision_archive(session, snapshot)}
-                for page in range(request["page_offset"], min(count, request["page_offset"] + request["page_limit"])):
-                    record = derived.get((work.id, "gif", 0, "v1")) if view["type"] == "ugoira" else assets.get((work.id, "image", page))
-                    items.append({key: view[key] for key in ("title", "artist_id", "artist_name", "pixiv_id", "type", "x_restrict", "rating", "bookmark", "availability", "revision_id")} |
-                        {"index": request["index"] + page - request["page_offset"], "work_id": work.id,
-                         "work_index": request["work_index"], "page": page, "page_count": count,
-                         "round": request["round"], "next_work_index": request["next_work_index"],
-                         "previous_work_index": request["previous_work_index"], **state,
-                         "src": readable_page_url(record, animation=view["type"] == "ugoira"),
-                         "preview": self._page_preview(derived, work.id, page),
-                         "width": record.width if record else None, "height": record.height if record else None,
-                         "state": record.state if record else "missing"})
-        if _bookmark_updates is not None:
-            _bookmark_updates.append((items, list(works.values()), operations))
-        else:
-            self._refresh_bookmarks(items, works.values(), operations)
-        return {"items": items, "catalogue_revision": revision}
-
-    @staticmethod
-    def _page_preview(derived, work_id, page):
-        # Only page zero has a generated local thumbnail. Never present another
-        # page's thumbnail as if it belonged to the requested image.
-        thumb = derived.get((work_id, "thumbnail", 0, "v1")) if page == 0 else None
-        return media_url(thumb.relative_path) if thumb and thumb.state == "verified" else None
-
-    @staticmethod
-    def _revision_page(session, work_id, *, before_ordinal=None, limit=100, default_revision_id=None):
-        statement = select(WorkRevision.id, WorkRevision.ordinal, WorkRevision.created_at,
-            WorkRevision.change_kind, WorkRevision.state, WorkRevision.page_count).where(
-                WorkRevision.work_id == work_id, WorkRevision.state != "redundant")
-        if before_ordinal is not None:
-            statement = statement.where(WorkRevision.ordinal < before_ordinal)
-        rows = list(session.execute(statement.order_by(WorkRevision.ordinal.desc()).limit(limit + 1)))
-        has_more = len(rows) > limit
-        rows = rows[:limit]
-        return {"items": [{"id": row.id, "ordinal": row.ordinal, "created_at": row.created_at.isoformat(),
-            "change_kind": row.change_kind, "state": row.state, "page_count": row.page_count,
-            "current": row.id == default_revision_id} for row in rows], "has_more": has_more,
-            "before": rows[-1].ordinal if rows and has_more else None}
-
-    def revision_page(self, work_id, *, before_ordinal=None, limit=100):
-        if type(limit) is not int or not 1 <= limit <= 100 or before_ordinal is not None and (
-                type(before_ordinal) is not int or before_ordinal < 1):
-            raise ValueError("版本分页范围不合法")
-        with self.database.read() as session:
-            work = session.get(Work, work_id, options=[load_only(Work.id, Work.pixiv_illust_id,
-                Work.default_revision_id, raiseload=True)])
-            if work is None or session.scalar(select(ArchiveIntent.mode).where(
-                    ArchiveIntent.pixiv_illust_id == work.pixiv_illust_id)) == "suppressed":
-                raise KeyError(work_id)
-            return self._revision_page(session, work_id, before_ordinal=before_ordinal,
-                limit=limit, default_revision_id=work.default_revision_id)
-
-    def detail(self, work_id, *, page_offset=0, page_limit=100, revision_id=None):
-        if page_offset < 0 or not 1 <= page_limit <= 200:
-            raise ValueError("页面范围不合法")
-        with self.database.read() as session:
-            work = session.scalar(self._related(select(Work).where(Work.id == work_id,
-                ~select(ArchiveIntent.pixiv_illust_id).where(ArchiveIntent.pixiv_illust_id == Work.pixiv_illust_id,
-                    ArchiveIntent.mode == "suppressed").exists())))
-            if work is None:
-                raise KeyError(work_id)
-            self._load_display_metadata(session, [work], detail=True)
-            snapshots = selected_snapshots(session, [work], {work_id: revision_id} if revision_id else None, display=True)
-            snapshot = snapshots.get(work_id)
-            if revision_id is not None and (snapshot is None or snapshot.state == "redundant"):
-                raise KeyError(revision_id)
-            operations = self._bookmark_operations(session, [work.id])
-            view = self._work_view(work, operations.get(work.id))
-            apply_snapshot(view, work, snapshot)
-            states, revision = work_states(session, [work])
-            view.update(states[work_id])
-            view["catalogue_revision"] = revision
-            count = 1 if view["type"] == "ugoira" else view["page_count"]
-            originals, derived = media_maps(session, [work], snapshots, ranges={work.id: (page_offset, page_offset + page_limit)})
-            preview = derived.get((work_id, "gif", 0, "v1"))
-            if snapshot is not None:
-                view["archive"] = self._revision_archive(session, snapshot)
-            versions = self._revision_page(session, work_id, default_revision_id=work.default_revision_id)
-            view["revisions"] = versions["items"]
-            # A pinned old/default revision remains selectable even when its
-            # ordinal is older than the first history page.
-            if snapshot is not None and snapshot.id not in {row["id"] for row in view["revisions"]}:
-                view["revisions"].append({"id": snapshot.id, "ordinal": snapshot.ordinal,
-                    "created_at": snapshot.created_at.isoformat(), "change_kind": snapshot.change_kind,
-                    "state": snapshot.state, "page_count": snapshot.page_count,
-                    "current": snapshot.id == work.default_revision_id})
-            view["revisions_has_more"], view["revisions_before"] = versions["has_more"], versions["before"]
-            view["pages"] = []
-            for index in range(page_offset, min(count, page_offset + page_limit)):
-                record = preview if view["type"] == "ugoira" else originals.get((work_id, "image", index))
-                view["pages"].append({"index": index, "src": readable_page_url(record, animation=view["type"] == "ugoira"),
-                    "preview": self._page_preview(derived, work_id, index),
-                    "width": record.width if record else None, "height": record.height if record else None,
-                    "state": record.state if record else "missing", "error": record.error if record else None})
-            view["assets"] = [{"id": asset.id, "role": role, "page": page,
-                               "state": asset.state, "error": asset.error} for (_, role, page), asset in originals.items()]
-            alternates = [record for (_, kind, _, _), record in derived.items() if kind == "legacy_alternate"]
-            variant_pages = sorted({record.page_index for record in alternates})
-            variant_primaries = {page: record for (_, role, page), record in originals.items() if role == "image" and page in variant_pages}
-            view["legacy_variants"] = []
-            for index in variant_pages:
-                primary = variant_primaries.get(index)
-                files = []
-                if primary and primary.relative_path:
-                    files.append({"src": readable_page_url(primary),
-                                  "name": PurePosixPath(primary.relative_path).name, "default": True})
-                files.extend({"src": readable_page_url(record),
-                              "name": PurePosixPath(record.relative_path).name, "default": False}
-                             for record in alternates if record.page_index == index and record.relative_path)
-                view["legacy_variants"].append({"page": index, "files": files})
-            view["display_page_count"], view["has_more_pages"] = count, page_offset + len(view["pages"]) < count
-        self._refresh_bookmarks([view], [work], operations)
-        return view
-
-    def neighbors(self, work_id, filters=LibraryFilter(), *, ceiling):
-        with self.database.read() as session:
-            statement = self._statement(filters, ceiling)
-            ranked = statement.with_only_columns(Work.id,
-                func.row_number().over(order_by=self._order(filters)).label("position")).subquery()
-            position = session.scalar(select(ranked.c.position).where(ranked.c.id == work_id))
-            if position is None:
-                raise KeyError(work_id)
-            nearby = dict(session.execute(select(ranked.c.position, ranked.c.id).where(
-                ranked.c.position.in_((position - 1, position + 1)))).all())
-            return {"previous": nearby.get(position - 1), "next": nearby.get(position + 1), "index": position - 1}
-
-    def _tag_counts(self, session, filters, ceiling):
-        from .read_projection import session_generation
-        normalized = replace(filters, as_of=None, sort="newest", tz_offset_minutes=0)
-        if normalized in (LibraryFilter(), LibraryFilter(show_hidden=True)):
-            raw = session.connection().exec_driver_sql(
-                "SELECT value FROM application_state WHERE key=?", (_TAG_COUNTS_KEY,)).scalar()
-            value = json.loads(raw) if raw is not None else {}
-            requested_ceiling = (session.connection().exec_driver_sql(
-                "SELECT id FROM works ORDER BY id DESC LIMIT 1").scalar() or 0) if ceiling is None else ceiling
-            if value.get("generation") == session_generation(session) and value.get("ceiling") == requested_ceiling:
-                counts = value.get("all" if filters.show_hidden else "visible")
-                if isinstance(counts, dict):
-                    return dict(counts)
-            session.info["tag_cache_needs_build"] = True
-        return self._tag_counts_scan(session, filters, ceiling)
-
-    def _tag_counts_scan(self, session, filters, ceiling):
-        normalized = replace(filters, as_of=None, sort="newest", tz_offset_minutes=0)
-        if normalized in (LibraryFilter(show_hidden=True), LibraryFilter(show_hidden=False)):
-            # The tag-only index cannot supply work_id for suppression checks:
-            # scanning it caused a table lookup for every tag relation. Read
-            # the narrow two-column table sequentially, then group/sort. The
-            # (work_id, tag) primary key makes each row one work, not one page.
-            # NOT INDEXED deliberately prevents that non-covering access path.
-            statement = """SELECT t.tag, count(*) FROM work_tags t NOT INDEXED
-                WHERE t.work_id NOT IN (SELECT w.id FROM archive_intents i
-                    JOIN works w ON w.pixiv_illust_id=i.pixiv_illust_id
-                    WHERE i.mode='suppressed')"""
-            if not filters.show_hidden:
-                statement += " AND t.work_id NOT IN (SELECT p.work_id FROM local_preferences p WHERE p.is_hidden=1)"
-            parameters = ()
-            if ceiling is not None:
-                statement += " AND t.work_id<=?"
-                parameters = (ceiling,)
-            with track_read_stage("filter_tags"):
-                return dict(session.connection().exec_driver_sql(
-                    statement + " GROUP BY t.tag ORDER BY t.tag", parameters).all())
-        else:
-            ceiling = ceiling if ceiling is not None else session.scalar(select(Work.id).order_by(Work.id.desc()).limit(1)) or 0
-            selected = self._statement(filters, ceiling, for_count=True).with_only_columns(Work.id)
-            statement = select(WorkTag.tag, func.count()).where(WorkTag.work_id.in_(selected))
-        with track_read_stage("filter_tags"):
-            return dict(session.execute(statement.group_by(WorkTag.tag).order_by(WorkTag.tag)).all())
-
-    def tags(self, filters=LibraryFilter(), *, ceiling=None):
-        with self.database.read() as session:
-            return list(self._tag_counts(session, filters, ceiling))
-
-    def tag_catalogue(self, filters=LibraryFilter(), *, ceiling=None, gzip_json=False):
-        """Current local choices and already stored Pixiv translations only."""
-        filter_key = self.tag_catalogue_key(filters, ceiling)
-        generation = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
-        with _TAG_CACHE_INIT:
-            cache = getattr(self, '_tag_catalogue_data', None)
-            if cache is None:
-                cache = self._tag_catalogue_data = ReadSnapshotCache()
-        with self.database.read() as session:
-            account = self.account_id if filters.favorites else None
-            key = (generation, session.info.get('read_projection_generation'), account, filter_key)
-            # Read readiness and external schema/dirty checks remain per-call.
-            cached = cache.get(key) if filter_key is not None else None
-            if cached is not None:
-                return cached if gzip_json else json.loads(gzip.decompress(cached))
-            session.info['catalogue_data_generation'] = generation
-            try:
-                result = self._tag_catalogue_data_read(session, filters, ceiling, generation=generation)
-            finally:
-                session.info.pop('catalogue_data_generation', None)
-                memo_candidate = session.info.pop('tag_translations_memo_candidate', None)
-                needs_build = session.info.pop('tag_cache_needs_build', False)
-        budget = current_read.get()
-        if budget is not None:
-            budget.checkpoint()
-        body = None
-        if filter_key is not None or gzip_json:
-            raw = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-            body = gzip.compress(raw, compresslevel=5, mtime=0)
-        def publish():
-            current_gen = getattr(self.database, '_catalogue_data_generation', self.database.reads.generation)
-            if current_gen == generation:
-                if memo_candidate is not None:
-                    self.database._tag_translations_memo = memo_candidate
-                if filter_key is not None:
-                    cache.put(key, body)
-        cache_after_read(publish)
-        if needs_build:
-            cache_after_read(self.wake_tag_cache)
-        return body if gzip_json else result
-
-    @staticmethod
-    def tag_catalogue_key(filters, ceiling=None):
-        # Rolling dates remain uncached. as_of and ordering do not affect a
-        # tag-membership query with no date/recent restriction.
-        if filters.recent or filters.posted_after is not None or filters.posted_before is not None:
-            return None
-        selections = {name: tuple(sorted(set(value))) if value is not None else None
-                      for name in ('artist_ids', 'artist_ids_exclude', 'tags', 'tags_exclude', 'types', 'ratings')
-                      for value in (getattr(filters, name),)}
-        return (replace(filters, **selections, as_of=None, sort='newest', tz_offset_minutes=0), ceiling)
-
-    def _tag_catalogue_data_read(self, session, filters, ceiling, *, generation=None, return_memo=False):
-        counts = self._tag_counts(session, filters, ceiling)
-        from .read_projection import session_generation
-        projection = session_generation(session)
-        memo = getattr(self.database, '_tag_translations_memo', None)
-        if memo is not None and memo[0] == projection:
-            records, ready = memo[1], memo[2]
-        else:
-            raw = session.connection().exec_driver_sql(
-                "SELECT value FROM application_state WHERE key=?", (_TAG_TRANSLATIONS_KEY,)).scalar()
-            value = json.loads(raw) if raw is not None else {}
-            records = value.get("records", {})
-            if not isinstance(records, dict):
-                records = {}
-            ready = value.get("complete", False)
-            memo = (projection, records, ready)
-            if ready:
-                session.info['tag_translations_memo_candidate'] = memo
-            if not value.get("complete", False):
-                session.info["tag_cache_needs_build"] = True
-        names = list(counts)
-        payload = {"tags": names, "tag_counts": counts, "translations_pending": not ready, "tag_details": tag_details(
-            [name for name in names if name in records], {"tag_translations": records})}
-        return (payload, memo) if return_memo else payload
-
-    def _build_tag_translations(self, session):
-        """One background-only scan of the narrow current-work projection."""
-        records = {}
-        rows = session.connection().exec_driver_sql("""SELECT d.scope,d.translations
-            FROM read_display_metadata d
-            WHERE d.scope>='work:' AND d.scope<'work;'
-              AND d.translations NOT IN ('null','{}')
-              AND CAST(substr(d.scope,6) AS INTEGER) NOT IN (
-                  SELECT w.id FROM archive_intents i
-                  JOIN works w ON w.pixiv_illust_id=i.pixiv_illust_id
-                  WHERE i.mode='suppressed'
-              ) ORDER BY d.scope""")
-        with track_read_stage('filter_translation_fetch'):
-            values = rows.all()
-        with track_read_stage('filter_translation_decode'):
-            decoded = OrderedDict()
-            timestamps = {}
-            dates = {}
-            for scope, payload in values:
-                translations = decoded.get(payload)
-                if translations is None:
-                    translations = json.loads(payload)
-                    if len(payload) <= 16384:
-                        decoded[payload] = translations
-                        if len(decoded) > 16384:
-                            decoded.popitem(last=False)
-                if not isinstance(translations, dict):
-                    continue
-                for name, record in translations.items():
-                    if (not isinstance(record, dict)
-                            or record.get("source") != "pixiv" or record.get("language") != "zh-cn"
-                            or not isinstance(record.get("translated_name"), str)
-                            or not record["translated_name"].strip()):
-                        continue
-                    raw_stamp = record.get('checked_at', '')
-                    stamp = timestamps.get(raw_stamp) if isinstance(raw_stamp, str) else None
-                    if stamp is None:
-                        try:
-                            checked = datetime.fromisoformat(raw_stamp)
-                            checked = checked.replace(tzinfo=timezone.utc) if checked.tzinfo is None else checked
-                            stamp = checked.timestamp()
-                        except (TypeError, ValueError, OverflowError, OSError):
-                            stamp = float('-inf')
-                        if isinstance(raw_stamp, str):
-                            if len(timestamps) >= 16384:
-                                timestamps.clear()
-                            timestamps[raw_stamp] = stamp
-                    score = (stamp, scope)
-                    if name not in dates or score > dates[name]:
-                        records[name], dates[name] = record, score
-        return records
-
-    def refresh_tag_cache(self, *, force_translations=False):
-        """Build missing snapshots outside GET and publish only the same generation."""
-        from .read_projection import session_generation
-        with self.database.read() as session:
-            generation = session_generation(session)
-            ceiling = session.scalar(select(Work.id).order_by(Work.id.desc()).limit(1)) or 0
-            translation_row = session.get(ApplicationState, _TAG_TRANSLATIONS_KEY)
-            translations = translation_row.value if translation_row is not None else None
-            previous_translations = translations
-            count_row = session.get(ApplicationState, _TAG_COUNTS_KEY)
-            counts = count_row.value if count_row is not None else None
-            counts_ready = (isinstance(counts, dict) and counts.get("generation") == generation
-                            and counts.get("ceiling") == ceiling)
-            translations_ready = isinstance(translations, dict) and translations.get("complete", False)
-            if counts_ready and translations_ready and not force_translations:
-                return False
-            rebuild_translations = not translations_ready or force_translations
-            updates = {}
-            if rebuild_translations:
-                translations = {"records": self._build_tag_translations(session),
-                                "built_from_ceiling": ceiling, "complete": True}
-                updates[_TAG_TRANSLATIONS_KEY] = translations
-            if not counts_ready:
-                updates[_TAG_COUNTS_KEY] = {"generation": generation, "ceiling": ceiling,
-                    "visible": self._tag_counts_scan(session, LibraryFilter(), ceiling),
-                    "all": self._tag_counts_scan(session, LibraryFilter(show_hidden=True), ceiling)}
-        budget = current_read.get()
-        if budget is not None:
-            budget.checkpoint()
-        with self.database.write() as session:
-            if session.info['catalogue_change_generation'] != generation:
-                self.wake_tag_cache()
-                return False
-            for key, value in updates.items():
-                row = session.get(ApplicationState, key)
-                if key == _TAG_TRANSLATIONS_KEY and (row.value if row else None) != previous_translations:
-                    # A translation-only commit can keep the same catalogue generation.
-                    self.wake_tag_cache()
-                    return False
-                if row is None:
-                    session.add(ApplicationState(key=key, value=value))
-                else:
-                    row.value = value
-            if rebuild_translations:
-                event.listen(session, "after_commit", lambda _: setattr(self.database,
-                    "_tag_translations_memo", (generation, translations["records"], True)), once=True)
-        # A GET before initial preparation may have cached untranslated choices.
-        with _TAG_CACHE_INIT:
-            self._tag_catalogue_data = ReadSnapshotCache()
-        return True
-
-    def wake_tag_cache(self):
-        wake = getattr(self, '_tag_cache_wake', None)
-        if wake is not None:
-            wake.set()
-
-    def start_tag_cache(self):
-        """One optional background worker, shared by startup and first-use misses."""
-        with _TAG_CACHE_INIT:
-            if getattr(self, '_tag_cache_stopped', False):
-                return
-            if getattr(self, '_tag_cache_thread', None) is not None:
-                self._tag_cache_wake.set()
-                return
-            self._tag_cache_stop = Event()
-            self._tag_cache_wake = Event()
-            self._tag_cache_wake.set()
-            self._tag_cache_unsubscribe = self.database.subscribe_catalogue_changes(
-                lambda *_: self._tag_cache_wake.set())
-            self._tag_cache_thread = Thread(target=self._tag_cache_worker, name='tag-cache', daemon=True)
-            self._tag_cache_thread.start()
-
-    def _tag_cache_worker(self):
-        from .read_control import ReadBudget, ReadCancelled, current_read
-        import logging
-        while not self._tag_cache_stop.is_set():
-            self._tag_cache_wake.wait()
-            self._tag_cache_wake.clear()
-            if self._tag_cache_stop.is_set():
-                break
-            budget = ReadBudget(lane='background')
-            self._tag_cache_budget = budget
-            token = current_read.set(budget)
-            acquired = False
-            try:
-                self.database.reads.acquire_sync(budget)
-                acquired = True
-                self.refresh_tag_cache()
-                # Prepare the filter drawer and default gallery response on this same worker.
-                for show_hidden in (True, False):
-                    self.tag_catalogue(LibraryFilter(show_hidden=show_hidden), gzip_json=True)
-                    budget.publish_caches()
-            except ReadCancelled:
-                pass
-            except Exception as exc:
-                if not self._tag_cache_stop.is_set() and not self.database._closed:
-                    logging.getLogger(__name__).warning('Tag snapshot preparation failed (%s)', type(exc).__name__)
-            finally:
-                current_read.reset(token)
-                if acquired:
-                    self.database.reads.release(budget.lane, budget)
-                self._tag_cache_budget = None
-
-    def request_tag_cache_stop(self):
-        with _TAG_CACHE_INIT:
-            self._tag_cache_stopped = True
-            unsubscribe = getattr(self, '_tag_cache_unsubscribe', None)
-            if unsubscribe is not None:
-                unsubscribe()
-            stop = getattr(self, '_tag_cache_stop', None)
-            if stop is not None:
-                stop.set()
-                self._tag_cache_wake.set()
-            budget = getattr(self, '_tag_cache_budget', None)
-            if budget is not None:
-                budget.cancel()
-
-
-    def stop_tag_cache(self, timeout=None):
-        self.request_tag_cache_stop()
-        worker = getattr(self, '_tag_cache_thread', None)
-        if worker is not None:
-            worker.join(timeout)
-        return worker is None or not worker.is_alive()
-
-    def _page_ranges(self, filters, ceiling):
-        pages = case((Work.type == "ugoira", 1), else_=Work.page_count)
-        order = self._order(filters)
-        return self._statement(filters, ceiling).with_only_columns(Work.id.label("work_id"),
-            pages.label("page_count"), (func.row_number().over(order_by=order) - 1).label("work_index"),
-            (func.sum(pages).over(order_by=order, rows=(None, 0)) - pages).label("page_start")).subquery()
-
-    def locate(self, work_id, filters=LibraryFilter(), *, ceiling, page=0):
-        """Resolve an identity anchor in the exact gallery/feed ordering."""
-        with self.database.read() as session:
-            ranges = self._page_ranges(filters, ceiling)
-            row = session.execute(select(ranges).where(ranges.c.work_id == work_id)).mappings().first()
-            if row is None:
-                raise KeyError(work_id)
-            page = max(0, min(page, row["page_count"] - 1))
-            return {"work_id": work_id, "work_index": row["work_index"], "page": page,
-                    "index": row["page_start"] + page, "next_work_index": row["page_start"] + row["page_count"]}
-
-    def feed(self, filters=LibraryFilter(), *, offset=0, limit=48, ceiling=None):
-        """Bounded image-page window, including missing pages and very long works.
-
-        SQL computes ranges; neither all IDs nor all pages of one work are loaded
-        into Python. The browser can slide this window across the whole library.
-        """
-        if offset < 0 or not 1 <= limit <= 120:
-            raise ValueError("流式分页范围不合法")
-        with self.database.read() as session:
-            ceiling = ceiling if ceiling is not None else session.scalar(select(func.max(Work.id))) or 0
-            ranges = self._page_ranges(filters, ceiling)
-            total = session.scalar(select(func.max(ranges.c.page_start + ranges.c.page_count))) or 0
-            rows = list(session.execute(select(ranges).where(ranges.c.page_start < offset + limit,
-                ranges.c.page_start + ranges.c.page_count > offset).order_by(ranges.c.page_start)).mappings())
-            ids = [row["work_id"] for row in rows]
-            works = {work.id: work for work in session.scalars(select(Work).options(
-                load_only(Work.id, Work.pixiv_illust_id, Work.artist_id, Work.title, Work.type, Work.page_count, Work.x_restrict,
-                          Work.default_revision_id, Work.latest_revision_id, raiseload=True),
-                joinedload(Work.artist).load_only(Artist.name), joinedload(Work.bookmark),
-                joinedload(Work.preference).load_only(LocalPreference.rating)).where(Work.id.in_(ids)))}
-            operations = self._bookmark_operations(session, ids)
-            states, revision = work_states(session, works.values())
-            self._load_display_metadata(session, works.values())
-            bookmark_views = {work_id: self._bookmark_view(work, operations.get(work_id))
-                              for work_id, work in works.items()}
-            snapshots = selected_snapshots(session, works.values(), compact=True)
-            originals, previews = media_maps(session, works.values(), snapshots, ranges={row["work_id"]:
-                (max(0, offset - row["page_start"]), min(row["page_count"], offset + limit - row["page_start"])) for row in rows})
-            items = []
-            for row in rows:
-                work = works[row["work_id"]]
-                for page in range(max(0, offset - row["page_start"]), min(row["page_count"], offset + limit - row["page_start"])):
-                    media = previews.get((work.id, "gif", 0, "v1")) if work.type == "ugoira" else originals.get((work.id, "image", page))
-                    items.append({"index": row["page_start"] + page, "work_id": work.id, "work_index": row["work_index"],
-                        "page": page, "page_count": row["page_count"], "title": work.title,
-                        "revision_id": snapshots[work.id].id if work.id in snapshots else None,
-                        "artist_name": work.artist.name, "artist_id": work.artist_id, "pixiv_id": work.pixiv_illust_id,
-                        "type": work.type, "x_restrict": work.x_restrict,
-                        "next_work_index": row["page_start"] + row["page_count"],
-                        "bookmark": bookmark_views[work.id],
-                        "rating": work.preference.rating if work.preference else 0,
-                        "availability": remote_availability(work, self.account_id),
-                        **states[work.id],
-                        "src": readable_page_url(media, animation=work.type == "ugoira"),
-                        "width": media.width if media else None, "height": media.height if media else None,
-                        "state": media.state if media else "missing"})
-        self._refresh_bookmarks(items, works.values(), operations)
-        return {"items": items, "total": total, "offset": offset, "ceiling": ceiling,
-                "has_more": offset + len(items) < total, "catalogue_revision": revision}
-
-    def missing_originals(self, offset=0, limit=100):
-        with self.database.read() as session:
-            latest_type = func.coalesce(WorkRevision.type, Work.type)
-            bound = or_(and_(Work.latest_revision_id.is_(None), Asset.revision_id.is_(None)),
-                select(RevisionAsset.asset_id).where(RevisionAsset.revision_id == Work.latest_revision_id,
-                    RevisionAsset.asset_id == Asset.id).exists())
-            gaps = select(Asset.id).where(Asset.work_id == Work.id, bound,
-                Asset.role.in_(("ugoira_zip", "ugoira_timing")), Asset.state != "verified").exists()
-            statement = self._statement(LibraryFilter(show_hidden=True), 2**63 - 1).outerjoin(
-                WorkRevision, WorkRevision.id == Work.latest_revision_id).where(latest_type == "ugoira", gaps)
-            works = list(session.scalars(self._related(statement).order_by(Work.id).offset(max(0, offset)).limit(min(max(1, limit), 100))))
-            operations = self._bookmark_operations(session, [work.id for work in works])
-            states, _ = work_states(session, works)
-            self._load_display_metadata(session, works, detail=True)
-            return [{**self._work_view(work, operations.get(work.id)), **states[work.id]} for work in works]
-
-    def _artist_availability(self, session, artists):
-        keys = {ARTIST_PREFIX + artist.pixiv_user_id: artist.id for artist in artists}
-        if not keys:
-            return {}
-        return {keys[row.key]: availability_snapshot(row.value, self.account_id)
-                for row in session.scalars(select(ApplicationState).where(ApplicationState.key.in_(keys)))}
-
-    def _source_statement(self, kind):
-        if kind == "works":
-            statement = select(Work).where(~Work.pixiv_illust_id.in_(select(ArchiveIntent.pixiv_illust_id).where(
-                ArchiveIntent.mode == "suppressed")))
-            value = Work.source_metadata["remote_availability"]
-        else:
-            statement = select(Artist).join(ApplicationState,
-                ApplicationState.key == literal(ARTIST_PREFIX) + Artist.pixiv_user_id)
-            value = ApplicationState.value
-        state = value["state"].as_string()
-        scoped = value["account_id"].as_string()
-        account_matches = literal(True) if self.account_id is None else or_(scoped.is_(None), scoped == str(self.account_id))
-        deleted = and_(state == "deleted", value["confirmed"].as_boolean().is_(True),
-                       value["deletion_evidence"].as_boolean().is_(True), account_matches)
-        unavailable = and_(state.in_(("unavailable", "private", "deleted")), ~func.coalesce(deleted, False),
-                           value["confirmed"].as_boolean().is_(True), value["policy"].as_string() == "source-v2", account_matches)
-        return statement, deleted, unavailable
-
-    @staticmethod
-    def _local_work(work, assets, derivatives):
-        assets = {(item.role, item.page_index): item for item in assets}
-        derivatives = {(item.kind, item.page_index, item.spec_key): item for item in derivatives}
-        required = [("ugoira_zip", 0), ("ugoira_timing", 0)] if work.type == "ugoira" else [("image", page) for page in range(work.page_count)]
-        missing, unknown = [], False
-        bad = ("missing", "failed", "invalid", "mismatch", "corrupt")
-        for role, page in required:
-            record = assets.get((role, page))
-            if record is None or record.state in bad or not record.relative_path:
-                label = f"第 {page + 1} 页原图" if role == "image" else "动图原包" if role == "ugoira_zip" else "动图播放时序"
-                missing.append({"role": role, "page": page if role == "image" else None,
-                                "label": label, "kind": "original"})
-            elif record.state != "verified":
-                unknown = True
-        required_derivatives = [("thumbnail", 0, "v1", "缩略图")]
-        if work.type == "ugoira":
-            required_derivatives.append(("gif", 0, "v1", "动图预览"))
-        for role, page, spec, label in required_derivatives:
-            record = derivatives.get((role, page, spec))
-            if record is None or record.state in bad or not record.relative_path:
-                missing.append({"role": role, "page": None, "label": label, "kind": "derivative"})
-            elif record.state != "verified":
-                unknown = True
-        if work.caption_state in ("unavailable", "missing", "failed"):
-            missing.append({"role": "caption", "page": None, "label": "作品简介资料", "kind": "metadata"})
-        elif work.caption_state not in ("available", "empty"):
-            unknown = True
-        return {"state": "incomplete" if missing else "unknown" if unknown else "complete", "missing": missing}
-
-    @staticmethod
-    def _artist_local_summaries(session, artists):
-        from .source_read_projection import artist_totals
-        counts = artist_totals(session.connection(), [artist.id for artist in artists])
-        result = {}
-        for artist in artists:
-            row = counts.get(artist.id, {})
-            incomplete_count, unknown_count = row.get("incomplete", 0), row.get("unknown", 0)
-            missing = []
-            if incomplete_count:
-                missing.append({"role": "saved_works", "page": None,
-                    "label": f"{incomplete_count} 件已保存作品有本地缺项", "kind": "original"})
-            if artist.avatar_url and not artist.avatar_path:
-                missing.append({"role": "avatar", "page": None, "label": "画师头像缓存", "kind": "derivative"})
-            unknown = bool(unknown_count or artist.profile_refreshed_at is None)
-            result[artist.id] = {"work_count": row.get("total", 0), "incomplete_work_count": incomplete_count,
-                "local": {"state": "incomplete" if missing else "unknown" if unknown else "complete", "missing": missing}}
-        return result
-
-    def source_overview(self, *, kind="works", group="all", offset=0, limit=50):
-        from .source_read_projection import counts as source_counts, page_ids, work_details
-        if kind not in ("works", "artists") or group not in ("all", "deleted", "unavailable"):
-            raise ValueError("来源一览筛选不合法")
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("来源一览分页不合法")
-        with self.database.read() as session:
-            counts = source_counts(session.connection(), self.account_id)
-            ids = page_ids(session.connection(), kind=kind, group=group,
-                account_id=self.account_id, offset=offset, limit=limit)
-            total = counts[kind][group] if group != "all" else sum(counts[kind].values())
-            if kind == "works":
-                by_id = {work.id: work for work in session.scalars(select(Work).options(load_only(Work.id, Work.pixiv_illust_id, Work.title, Work.type, Work.page_count, Work.artist_id, raiseload=True), joinedload(Work.artist).load_only(Artist.name)).where(Work.id.in_(ids)))} if ids else {}
-                works = [by_id[identity] for identity in ids]
-                self._load_display_metadata(session, works)
-                local = work_details(session.connection(), ids)
-                items = [{"kind": "work", "id": work.id, "pixiv_id": work.pixiv_illust_id, "title": work.title,
-                    "type": work.type, "page_count": work.page_count, "artist_id": work.artist_id,
-                    "artist_name": work.artist.name, "availability": remote_availability(work, self.account_id),
-                    "local": local[work.id]} for work in works]
-            else:
-                rows = list(session.execute(select(Artist, ApplicationState.value).join(ApplicationState,
-                    ApplicationState.key == literal(ARTIST_PREFIX) + Artist.pixiv_user_id).where(Artist.id.in_(ids)))) if ids else []
-                by_id = {artist.id: artist for artist, value in rows}
-                artists = [by_id[identity] for identity in ids]
-                availability = {artist.id: availability_snapshot(value, self.account_id) for artist, value in rows}
-                local = self._artist_local_summaries(session, artists)
-                items = [{"kind": "artist", "id": artist.id, "pixiv_id": artist.pixiv_user_id, "name": artist.name,
-                    "avatar": media_url(artist.avatar_path), "availability": availability.get(artist.id),
-                    **local[artist.id]} for artist in artists]
-            return {"items": items, "total": total, "offset": offset, "limit": limit,
-                    "counts": counts, "catalogue_revision": catalogue_revision(session)}
+def cast_upper(for_count):
+    from sqlalchemy import cast
+    return cast(Work.id, Integer) if for_count else Work.id

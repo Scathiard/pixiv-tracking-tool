@@ -169,15 +169,19 @@ class Runtime:
             )
             with _startup_phase("query_indexes"):
                 self.index_preparation = prepare_task_indexes(self.database, self.lease, progress=index_progress)
+            with _startup_phase("task_history_compaction"):
                 compact_bloated_task_history(self.database, progress=index_progress)
-                self.database.refresh_schema_contract_after_index_preparation()
-                pass
+            self.database.refresh_schema_contract_after_index_preparation()
         except BaseException:
             if hasattr(self, 'database'):
                 self.database.close()
             self.lease.close()
             raise
         self.images, self.client = Path(images).resolve(), client
+        self._assemble_services(client, downloader, check_workers)
+
+    def _assemble_services(self, client, downloader, check_workers):
+        """Construct local services and compose their callbacks into TaskQueue."""
         self.media_access = MediaAccess(self.database, self.images)
         self.wal_maintenance = WalMaintenance(self.database.path)
         self.account_id = None
@@ -197,7 +201,9 @@ class Runtime:
                                  bookmarks=self.bookmarks, profiles=self.profiles, source_status=self.source_status)
             for kind in ("check", "metadata", "bookmarks", "repair", "verify", "backfill", "thumbnails", "delete")},
             allowed_kinds=lambda: None if self.client is not None else ("verify", "thumbnails", "delete"),
-            check_workers=check_workers)
+            check_workers=check_workers,
+            on_idle_tick=lambda: self.maintenance.tick(),
+            on_check_finished=lambda: self.bookmarks.request_recent_sync())
         self.queue.handlers["reconcile"] = ReconcileHandler(self.database, self.publisher, remote, downloader,
             bookmarks=self.bookmarks, profiles=self.profiles, source_status=self.source_status)
         self.queue.handlers["compare"] = ReconcileHandler(self.database, self.publisher, remote, downloader,
@@ -206,7 +212,6 @@ class Runtime:
         self.maintenance = MissingMediaMaintenance(self.database, self.queue,
                                                     remote_available=lambda: self.client is not None)
         self.queue.maintenance = self.maintenance
-        self.queue.on_check_finished = lambda: self.bookmarks.request_recent_sync()
 
     @property
     def client(self):
