@@ -723,6 +723,24 @@ class TaskQueue:
                 round_record = session.get(TaskRound, operation.round_id) if operation.round_id else None
                 self._set_operation_state(operation, "planning" if operation.result.get("planning_complete") is False else "ready" if round_record and round_record.frozen_at else "planning")
                 operation.detail = "上次运行中断，正在核对并继续"
+            for operation in session.scalars(select(Operation).where(Operation.kind == "reconcile", Operation.state.in_(ACTIVE))):
+                for item in session.scalars(select(OperationItem).where(
+                        OperationItem.operation_id == operation.id,
+                        OperationItem.kind == "reconcile_snapshot",
+                        OperationItem.state == "pending",
+                        or_(OperationItem.attempts > 0, OperationItem.not_before.is_not(None)))):
+                    item.attempts = 0
+                    item.not_before = None
+                for item in session.scalars(select(OperationItem).where(
+                        OperationItem.operation_id == operation.id,
+                        or_(and_(OperationItem.kind == "reconcile_snapshot", OperationItem.state == "failed"),
+                            and_(OperationItem.kind == "reconcile_prepare", OperationItem.state == "not_executed")))):
+                    previous_state = item.state
+                    item.state = "pending"
+                    item.attempts = 0
+                    item.not_before = None
+                    item.result = {}
+                    self.record_settlement_in_transaction(session, item, previous_state)
             from .incremental_check import resume_legacy
             for operation in session.scalars(select(Operation).where(Operation.kind == "check",
                     Operation.source == "automatic", Operation.state.in_(ACTIVE))):
@@ -1451,12 +1469,13 @@ class TaskQueue:
                 self._interrupt_item(item.id, operation_id, refund_attempt=isinstance(exc, ConnectionRequired))
                 return
             except (AccountChanged, RequestDeferred, LocalReadError) as exc:
+                refund = isinstance(exc, (AccountChanged, RequestDeferred)) or context.requests_sent == 0
                 _task_event("task.item_deferred", operation_id, item.id, reason=type(exc).__name__,
                     expected_delay_seconds=getattr(exc, "retry_after", 0.2), requests_sent=context.requests_sent,
-                    attempts=item.attempts, refund_attempt=isinstance(exc, AccountChanged) or context.requests_sent == 0)
+                    attempts=item.attempts, refund_attempt=refund)
                 self._defer_item(item.id, operation_id, getattr(exc, "retry_after", 0.2),
                     getattr(exc, "user_message", "等待本地容量或新的账号连接"),
-                    refund_attempt=isinstance(exc, AccountChanged) or context.requests_sent == 0,
+                    refund_attempt=refund,
                     detail={"auth_refreshed": True} if getattr(context, "auth_refreshed", False) else None)
                 return
             except (Exception, TaskRemoteRetry) as exc:
@@ -1512,7 +1531,8 @@ class TaskQueue:
             operation.result = {**{k: v for k, v in operation.result.items() if k != "current_item"}, "current_items": current_items, "phase_snapshots": snapshots}
             if current_items:
                 operation.result = {**operation.result, "current_item": next(iter(current_items.values()))}
-            if done >= total and operation.result.get("planning_complete") is not False:
+            if (done >= total and operation.result.get("planning_complete") is not False
+                    and all(v.get("done", 0) >= v.get("total", 0) for v in operation.result.get("step_progress", {}).values())):
                 self._finalize(session, [operation_id])
         _task_event("task.item_settled", operation_id, item.id, old_state=previous_state,
             new_state=result.state, lane=self._lane(item), phase=item.phase, attempts=item.attempts,

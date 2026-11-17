@@ -168,7 +168,7 @@ class ReconcileHandler(ArchiveHandler):
         return ItemResult(detail={"availability": availability, "message": "画师主页来源核对完成"})
 
     def _snapshot(self, work, target, context):
-        from ..request_policy import ShutdownRequested
+        from ..request_policy import ShutdownRequested, TaskRemoteRetry
         account = self._bookmark_account()
         bookmark_version, version, _, account_context = self._begin_work_observation(work.id, account)
         metadata, data = None, None
@@ -181,14 +181,31 @@ class ReconcileHandler(ArchiveHandler):
                 return ItemResult("skipped", {"message": "作品已删除，不再保存旧响应"})
             failure = None
             if data["type"] == "ugoira":
-                try:
-                    metadata = self.client.get_ugoira_metadata(work.pixiv_illust_id)
-                except ShutdownRequested:
-                    raise
-                except Exception as exc:
-                    if isinstance(exc, LocalReadError):
+                needs_ugoira_metadata = True
+                if not self.compare_content:
+                    with self.database.read() as session:
+                        pair_item = session.scalar(select(OperationItem).where(
+                            OperationItem.operation_id == context.operation_id,
+                            OperationItem.item_key == f"inspect-pair-{work.id}",
+                        ))
+                        owner = session.get(Work, work.id)
+                        source_meta = (owner.source_metadata or {}) if owner is not None else {}
+                        if (pair_item is not None and pair_item.state == "succeeded"
+                                and isinstance(pair_item.result, dict) and pair_item.result.get("valid") is True
+                                and not source_meta.get("source_updates")
+                                and not source_meta.get("original_backfill_requires_selection")):
+                            needs_ugoira_metadata = False
+                if needs_ugoira_metadata:
+                    try:
+                        metadata = self.client.get_ugoira_metadata(work.pixiv_illust_id)
+                    except ShutdownRequested:
                         raise
-                    failure = safe_failure(exc)
+                    except (Exception, TaskRemoteRetry) as exc:
+                        if isinstance(exc, TaskRemoteRetry):
+                            exc = exc.error
+                        if isinstance(exc, LocalReadError):
+                            raise
+                        failure = safe_failure(exc)
             saved = self._save_work_observation(work.artist_id, data, metadata=metadata,
                 work_id=work.id, revision=target["revision"], source_version=version,
                 bookmark_version=bookmark_version, account=account, account_context=account_context,
@@ -202,7 +219,20 @@ class ReconcileHandler(ArchiveHandler):
                 "message": "作品资料与收藏已共用一次主站响应"})
         except ShutdownRequested:
             raise
-        except Exception as exc:
+        except (Exception, TaskRemoteRetry) as exc:
+            if isinstance(exc, TaskRemoteRetry):
+                inner = exc.error
+                detail = safe_failure(inner)
+                unsent = detail.get("status") is None and detail.get("failure_code") in ("api_rate_limit", "image_rate_limit")
+                attempts = 0
+                if getattr(context, "item_id", None) is not None:
+                    with self.database.read() as session:
+                        stored_item = session.get(OperationItem, context.item_id)
+                        if stored_item is not None:
+                            attempts = stored_item.attempts
+                if detail.get("retryable") and (unsent or attempts < 3):
+                    raise
+                exc = inner
             if isinstance(exc, LocalReadError):
                 raise
             if not self._current(target):
@@ -239,6 +269,10 @@ class ReconcileHandler(ArchiveHandler):
         target = {**target, "work_revision_id": work_revision.id if work_revision else None}
         updates = (work.source_metadata or {}).get("source_updates", {})
         metadata = facts.get("metadata")
+        if metadata is None and work.type == "ugoira" and facts.get("failure") is None:
+            ugoira_source = (work.source_metadata or {}).get("ugoira_source")
+            if isinstance(ugoira_source, dict) and ugoira_source.get("frames") and ugoira_source.get("zip_url"):
+                metadata = {"frames": ugoira_source["frames"], "zip_urls": {"original": ugoira_source["zip_url"]}}
         # A pair mismatch does not invalidate an independently decoded ZIP if
         # the current timing snapshot demonstrably matches its frame names.
         # Reuse that original; only the mismatched timing needs replacement.

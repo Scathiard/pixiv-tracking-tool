@@ -81,10 +81,13 @@ class AssetDownloader:
         cls = type(self)
         with cls._lock:
             now = time.monotonic()
-            wait = max(cls._cooldown_until, cls._last_request + 1.0) - now
-            if wait > 0:
-                raise RequestDeferred(wait, "等待图片来源冷却或请求间隔")
-            cls._last_request = now
+            cooldown_wait = cls._cooldown_until - now
+            if cooldown_wait > 0:
+                raise RequestDeferred(cooldown_wait, "等待图片来源冷却或请求间隔")
+            wait = cls._last_request + 1.0 - now
+            cls._last_request = max(now, cls._last_request + 1.0)
+        if wait > 0:
+            time.sleep(wait)
 
     @classmethod
     def _note_limit(cls, response):

@@ -589,15 +589,20 @@ class PixivClient:
         context = getattr(self._task_context, "context", None)
         with _remote_lock(cls._lock, context, reason="task_admission"):
             now = time.monotonic()
-            wait = max(cls._api_cooldown_until, cls._last_request + _MIN_INTERVAL) - now
-            if wait > 0:
+            cooldown_wait = cls._api_cooldown_until - now
+            if cooldown_wait > 0:
                 _remote_event("remote.admission_deferred", context,
-                    reason="api_cooldown" if cls._api_cooldown_until >= cls._last_request + _MIN_INTERVAL else "request_interval",
-                    wait_seconds=wait, cooldown_seconds=max(0, cls._api_cooldown_until - now),
-                    interval_seconds=max(0, cls._last_request + _MIN_INTERVAL - now))
-                raise RequestDeferred(wait, "等待远端冷却或请求间隔")
-            cls._last_request = now
+                    reason="api_cooldown", wait_seconds=cooldown_wait,
+                    cooldown_seconds=cooldown_wait, interval_seconds=0.0)
+                raise RequestDeferred(cooldown_wait, "等待远端冷却或请求间隔")
+            wait = cls._last_request + _MIN_INTERVAL - now
+            cls._last_request = max(now, cls._last_request + _MIN_INTERVAL)
             _remote_event("remote.admission_granted", context, reason="task_admission")
+        if wait > 0:
+            with _remote_span("remote.interval_wait", context, expected_delay_seconds=wait):
+                if self._stopping.wait(wait):
+                    raise ShutdownRequested()
+            self._checkpoint()
 
     def search_artist(self, keyword):
         """搜索画师。"""
