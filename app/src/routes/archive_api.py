@@ -211,7 +211,10 @@ def create_router(get_runtime):
             from ..core.read_control import current_read
             budget = current_read.get()
             generation = getattr(budget, "read_generation", database.reads.generation)
-            valid = [relative for relative in islice(distinct_paths(), 768) if access.path(relative) is not None]
+            valid_check = getattr(access, "valid_relative", None)
+            valid = ([relative for relative in islice(distinct_paths(), 768) if valid_check(relative)]
+                     if callable(valid_check)
+                     else [relative for relative in islice(distinct_paths(), 768) if access.path(relative) is not None])
             if valid:
                 access.publish(valid, generation)
         else:
@@ -296,7 +299,7 @@ def create_router(get_runtime):
     def cursor_library(request: Request, limit: int = Query(100, ge=1, le=500),
                        cursor: str | None = Query(None, max_length=8192),
                        direction: Literal["next", "previous"] = "next",
-                       ceiling: int | None = Query(None, ge=0), compact: bool = False,
+                       ceiling: int | None = Query(None, ge=0), compact: bool = True,
                        anchor_work_id: int | None = Query(None, gt=0)):
         try:
             return with_media(runtime().library.list_cursor(cursor_filters(request, cursor), limit=limit, cursor=cursor,
@@ -451,7 +454,7 @@ def create_router(get_runtime):
         normalized = current.library.tag_catalogue_key(selected, ceiling)
         # Share the worker before admission, including equivalent query-string
         # orderings. One consumer leaving cannot cancel the remaining readers.
-        key = ('tags', id(current), current.database.reads.generation,
+        key = ('tags', id(current), getattr(current.database, '_catalogue_data_generation', current.database.reads.generation),
                current.library.account_id, normalized) if normalized is not None else None
         try:
             body = await run_read(request, current.database,

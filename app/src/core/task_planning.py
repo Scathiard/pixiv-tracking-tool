@@ -5,6 +5,7 @@ from itertools import islice
 import hashlib
 import json
 from sqlalchemy import func, select
+from ..request_policy import TaskRemoteRetry
 from .models import ArchiveIntent, Artist, Asset, Derivative, Operation, OperationItem, RevisionAsset, RevisionDerivative, Work, WorkRevision, new_id, utcnow
 from .tasks import ItemResult, ItemSpec, PlanBatch, safe_failure
 from .read_control import LocalReadError
@@ -122,6 +123,7 @@ def plan_batch(handler, parameters, context, cursor):
         ids = list(session.scalars(statement.where(Work.id > cursor.get("work_after", 0),
             Work.id <= cursor["ceiling"]).order_by(Work.id).limit(WORK_BATCH + 1)))
     specs = []
+    batch_interrupted = False
     for work_id in ids[:WORK_BATCH]:
         context.checkpoint()
         if handler.kind == "reconcile":
@@ -136,14 +138,18 @@ def plan_batch(handler, parameters, context, cursor):
         else:
             try:
                 specs.extend(handler._plan_work(work_id, parameters, context))
-            except Exception as exc:
-                if isinstance(exc, LocalReadError) or safe_failure(exc).get("retryable"):
-                    raise
-                specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(exc), "work_id": work_id}, "checking", "works"))
+            except (Exception, TaskRemoteRetry) as exc:
+                inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+                if isinstance(inner, LocalReadError) or safe_failure(inner).get("retryable"):
+                    if not specs:
+                        raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
+                    batch_interrupted = True
+                    break
+                specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(inner), "work_id": work_id}, "checking", "works"))
         cursor["work_after"] = work_id
-    cursor["work_done"] = cursor.get("work_done", 0) + len(ids[:WORK_BATCH])
+        cursor["work_done"] = cursor.get("work_done", 0) + 1
     context.report("inventory", cursor["work_done"], None, "works", "正在分批整理作品清单")
-    complete = len(ids) <= WORK_BATCH
+    complete = (not batch_interrupted) and len(ids) <= WORK_BATCH
     if complete and handler.kind == "reconcile" and handler.profiles and "work_ids" not in parameters:
         with handler.database.read() as session:
             artists = select(Artist.id).where(Artist.id > cursor.get("profile_after", 0)).order_by(Artist.id).limit(ARTIST_BATCH + 1)
@@ -506,10 +512,11 @@ def execute(handler, item, context):
         else:
             try:
                 metadata = handler.client.get_ugoira_metadata(remote_id)
-            except Exception as exc:
-                if isinstance(exc, LocalReadError):
+            except (Exception, TaskRemoteRetry) as exc:
+                inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+                if isinstance(inner, LocalReadError):
                     raise
-                metadata_error = safe_failure(exc)
+                metadata_error = safe_failure(inner)
     saved = handler._save_work_observation(artist_id, data, context=context, metadata=metadata,
         metadata_error=metadata_error, work_id=work_id, revision=deletion_revision,
         source_version=source_version, source_account=source_account,

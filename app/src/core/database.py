@@ -45,6 +45,7 @@ class ArchiveDatabase:
         self._catalogue_subscribers_lock = RLock()
         self._catalogue_subscribers = {}
         self._catalogue_data_generation = 0
+        self._media_invalidation_generation = 0
         self._write_generation = 0
         self.reads = ReadController()
         self.engine = self._engine(self.path)
@@ -103,7 +104,7 @@ class ArchiveDatabase:
         engine = create_engine(
             URL.create("sqlite", database=str(path)),
             connect_args={"check_same_thread": False, "timeout": 5},
-            pool_size=1 if writer else 7, max_overflow=0, pool_timeout=.1,
+            pool_size=1 if writer else 10, max_overflow=0 if writer else 4, pool_timeout=.5,
         )
 
         @event.listens_for(engine, "connect")
@@ -236,7 +237,7 @@ class ArchiveDatabase:
                 budget.attach(driver)
                 # SQLite lock waiting does not call the progress handler. Keep each
                 # lock wait finite as well; WAL readers normally do not wait at all.
-                driver.execute("PRAGMA busy_timeout=100")
+                driver.execute("PRAGMA busy_timeout=2000")
                 with self.session(bind=connection) as session:
                     budget.read_generation = self.reads.generation
                     with diagnostics.span("db.read.begin"):
@@ -380,6 +381,8 @@ class ArchiveDatabase:
                 with diagnostics.span("db.write.projections"):
                     maintain_projections(session)
             except BaseException:
+                from .projection_maintenance import invalidate_work_state_cache
+                invalidate_work_state_cache()
                 with diagnostics.span("db.write.rollback"):
                     session.rollback()
                 raise
@@ -394,13 +397,19 @@ class ArchiveDatabase:
                         with diagnostics.span("db.write.commit"):
                             session.commit()
                     except BaseException:
+                        from .projection_maintenance import invalidate_work_state_cache
+                        invalidate_work_state_cache()
                         with diagnostics.span("db.write.rollback"):
                             session.rollback()
                         raise
                     # Notification failures happen after commit; they must
                     # never claim the persisted write was rolled back.
                     self._write_generation += 1
-                    if (changed or session.info.get('catalogue_data_changed')) and not session.info.get('tag_counts_preserved'):
+                    if changed or session.info.get('media_access_invalidated'):
+                        self._media_invalidation_generation += 1
+                    if not session.info.get('had_dirty_projections'):
+                        self.reads.advance_generation()
+                    elif (changed or session.info.get('catalogue_data_changed')) and not session.info.get('tag_counts_preserved'):
                         self.reads.advance_generation()
                         self._catalogue_data_generation += 1
                     if changed:
@@ -415,6 +424,8 @@ class ArchiveDatabase:
                 session.info.pop('catalogue_data_changed', None)
                 session.info.pop('bookmark_only_write', None)
                 session.info.pop('tag_counts_preserved', None)
+                session.info.pop('had_dirty_projections', None)
+                session.info.pop('media_access_invalidated', None)
                 self._writer_state.active = False
 
     def enable_wal_maintenance(self, owner):
@@ -462,6 +473,8 @@ class ArchiveDatabase:
         if self._wal_owner is not None and self._wal_owner.alive():
             raise RuntimeError("数据库整理连接仍在活动，不能关闭数据库")
         self._closed = True
+        from .projection_maintenance import invalidate_work_state_cache
+        invalidate_work_state_cache()
         with diagnostics.span("db.close.read_engine"):
             self.engine.dispose()
         with diagnostics.span("db.close.write_engine"):

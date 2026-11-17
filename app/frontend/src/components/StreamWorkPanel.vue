@@ -130,8 +130,12 @@ async function extend(direction: number) {
   const first = pages.value[0]!, last = pages.value.at(-1)!
   if (direction < 0 && first.page === 0 || direction > 0 && last.page + 1 >= last.page_count) return
   stopRefresh()
+  const selected = current()
+  const atEdgePosition = !selected
+    || (direction < 0 && selected.page.page <= first.page)
+    || (direction > 0 && selected.page.page >= last.page)
   const request = intent.begin()
-  loading.value = true; phase.value = '正在读取本作品的相邻页…'; error.value = ''; failedAction = () => { void extend(direction) }
+  loading.value = true; phase.value = atEdgePosition ? '正在读取本作品的相邻页…' : ''; error.value = ''; failedAction = () => { void extend(direction) }
   try {
     const offset = direction > 0 ? last.index + 1 : Math.max(first.index - first.page, first.index - 40)
     const limit = direction > 0 ? Math.min(40, last.page_count - last.page - 1) : first.index - offset
@@ -150,8 +154,11 @@ function extendIfNeeded() {
   if (!props.active || props.inactive || loading.value || restoring || error.value || !rows.value.length) return
   const selected = current(), first = pages.value[0], last = pages.value.at(-1)
   const local = pages.value.findIndex(page => page.index === selected?.page.index)
-  if (local > pages.value.length - 14 && last && last.page + 1 < last.page_count) void extend(1)
-  else if (local < 8 && first && first.page > 0) void extend(-1)
+  if (local < 0) return
+  const forwardMargin = pages.value.length < 16 ? 2 : 14
+  const backwardMargin = pages.value.length < 16 ? Math.min(2, Math.max(0, pages.value.length - 3)) : 8
+  if (local >= Math.max(1, pages.value.length - forwardMargin) && last && last.page + 1 < last.page_count) void extend(1)
+  else if (local <= backwardMargin && first && first.page > 0) void extend(-1)
 }
 function scroll() {
   if (frame) return

@@ -1,17 +1,37 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { candidateRows } from '../state/candidateRows'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { invertSelection, selectionCount, toggleSelection, type FilterSelection } from '../state/filterSelection'
+type CandidateItem = {value: string; label: string; detail?: string; translated?: boolean}
 const props = defineProps<{
-  label: string; candidates: {value: string; label: string; detail?: string; translated?: boolean}[]
+  label: string; candidates: CandidateItem[]
   selection: FilterSelection; loading: boolean; refreshing?: boolean; error: string; scrollElement: HTMLElement | null
 }>()
 const emit = defineEmits<{change: [value: FilterSelection]; retry: []}>()
 const search = ref(''), viewport = ref<HTMLElement | null>(null), width = ref(320), margin = ref(0)
 const context = document.createElement('canvas').getContext('2d')
 if (context) context.font = '13px system-ui'
-const packed = computed(() => candidateRows(filtered.value, width.value, text => context?.measureText(text).width || text.length * 13))
+const textWidths = new Map<string, number>()
+const candidateSearchText = new WeakMap<CandidateItem, string>()
+function measureText(text: string): number {
+  let cached = textWidths.get(text)
+  if (cached === undefined) {
+    cached = context?.measureText(text).width || text.length * 13
+    if (textWidths.size >= 50000) textWidths.clear()
+    textWidths.set(text, cached)
+  }
+  return cached
+}
+function searchTextOf(item: CandidateItem): string {
+  let cached = candidateSearchText.get(item)
+  if (cached === undefined) {
+    cached = `${item.label} ${item.value} ${item.detail || ''}`.toLocaleLowerCase()
+    candidateSearchText.set(item, cached)
+  }
+  return cached
+}
+const packed = computed(() => candidateRows(filtered.value, width.value, measureText))
 let observer: ResizeObserver | null = null
 function dimensions() {
   if (!viewport.value || !props.scrollElement) return
@@ -24,7 +44,7 @@ watch(() => [props.loading, filtered.value.length, props.scrollElement, props.se
 const catalogue = computed(() => props.candidates.map(item => item.value))
 const filtered = computed(() => {
   const term = search.value.trim().toLocaleLowerCase()
-  return props.candidates.filter(item => !term || `${item.label} ${item.value} ${item.detail || ''}`.toLocaleLowerCase().includes(term))
+  return term ? props.candidates.filter(item => searchTextOf(item).includes(term)) : props.candidates
 })
 const selectedValues = computed(() => new Set(props.selection.values))
 const count = computed(() => selectionCount(props.selection, catalogue.value))
@@ -38,6 +58,9 @@ const virtual = useVirtualizer(computed(() => ({count: packed.value.length,
 const rows = computed(() => virtual.value.getVirtualItems())
 watch(search, () => { void nextTick(() => { dimensions(); virtual.value.scrollToOffset(margin.value) }) })
 function toggle(value: string) { emit('change', toggleSelection(props.selection, value, catalogue.value)) }
+function measureRow(element: Element | ComponentPublicInstance | null) {
+  if (element instanceof Element) virtual.value.measureElement(element)
+}
 </script>
 <template>
   <input v-model="search" type="search" :placeholder="`搜索${label}`" :aria-label="`搜索筛选${label}`">
@@ -56,7 +79,7 @@ function toggle(value: string) { emit('change', toggleSelection(props.selection,
   <p v-else-if="!filtered.length && !error" class="candidate-status">没有匹配的{{ label }}，请换个搜索词</p>
   <div v-else ref="viewport" class="candidate-viewport" :aria-label="`${label}候选列表`" :data-candidate-total="candidates.length">
     <div class="candidate-window" :style="{height: `${virtual.getTotalSize()}px`}">
-      <div v-for="row in rows" :key="row.index" :ref="element => { if (element) virtual.measureElement(element as Element) }" :data-index="row.index" class="candidate-row" :style="{transform: `translateY(${row.start - margin}px)`}">
+      <div v-for="row in rows" :key="row.index" :ref="measureRow" :data-index="row.index" class="candidate-row" :style="{transform: `translateY(${row.start - margin}px)`}">
         <button v-for="item in packed[row.index]" :key="item.value" class="filter-candidate" :class="{active: isSelected(item.value)}" :data-value="item.value" :aria-pressed="isSelected(item.value)" @click="toggle(item.value)">
           <span class="candidate-mark" aria-hidden="true">{{ isSelected(item.value) ? '✓' : '' }}</span><span class="candidate-label">{{ item.label }}</span><small v-if="item.detail" :data-source="item.translated ? 'pixiv' : undefined" :title="item.translated ? 'Pixiv 中文译名' : undefined">{{ item.detail }}</small>
         </button>

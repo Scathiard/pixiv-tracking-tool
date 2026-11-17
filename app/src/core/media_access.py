@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from itertools import islice
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from stat import S_ISREG
 from sys import getsizeof
@@ -30,15 +30,24 @@ class MediaAccess:
     BATCH_SIZE = 64
 
     def __init__(self, database, root):
-        self.database, self.root = database, root
+        self.database, self.root = database, Path(root).resolve()
         self._lock = Lock()
         self._generation = None
+        self._invalidation_generation = getattr(database, "_media_invalidation_generation", None)
         self._entries = OrderedDict()
         self._bytes = 0
         self._closed = False
 
+    def valid_relative(self, relative):
+        if not isinstance(relative, str) or not relative or relative.startswith((".staging/", ".recovery/", ".archive-writer")):
+            return False
+        if "\\" in relative or ":" in relative or relative.startswith("/"):
+            return False
+        parts = PurePosixPath(relative).parts
+        return bool(parts) and all(part not in ("", ".", "..") for part in parts)
+
     def path(self, relative):
-        if not isinstance(relative, str) or relative.startswith((".staging/", ".recovery/", ".archive-writer")):
+        if not self.valid_relative(relative):
             return None
         try:
             return contained_path(self.root, relative)
@@ -46,10 +55,12 @@ class MediaAccess:
             return None
 
     def _synchronize(self, generation):
-        if self._generation != generation:
+        inv_gen = getattr(self.database, "_media_invalidation_generation", generation)
+        if self._invalidation_generation != inv_gen:
             self._entries.clear()
             self._bytes = 0
-            self._generation = generation
+            self._invalidation_generation = inv_gen
+        self._generation = generation
 
     def contains(self, relative, generation):
         with self._lock:

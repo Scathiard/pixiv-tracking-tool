@@ -19,6 +19,7 @@ from .media import CARD_MOTION_SPEC, InvalidMedia, contained_path
 from .models import ArchiveIntent, Artist, Asset, Derivative, OperationItem, Work
 from .source_status import classify_failure
 from .tasks import ItemResult, ItemSpec, safe_failure
+from ..request_policy import ShutdownRequested, TaskRemoteRetry
 from .revisions import (ensure_legacy_revision, latest_revision, bind_asset, project_revision, revision_directory, revision_assets, revision_derivatives)
 
 
@@ -142,7 +143,20 @@ class ReconcileHandler(ArchiveHandler):
             data = self.source_status.fetch_artist(artist_id)
         except ShutdownRequested:
             raise
-        except Exception as exc:
+        except (Exception, TaskRemoteRetry) as exc:
+            if isinstance(exc, TaskRemoteRetry):
+                inner = exc.error
+                detail = safe_failure(inner)
+                unsent = detail.get("status") is None and detail.get("failure_code") in ("api_rate_limit", "image_rate_limit")
+                attempts = 0
+                if getattr(context, "item_id", None) is not None:
+                    with self.database.read() as session:
+                        stored_item = session.get(OperationItem, context.item_id)
+                        if stored_item is not None:
+                            attempts = stored_item.attempts
+                if detail.get("retryable") and (unsent or attempts < 3):
+                    raise
+                exc = inner
             if isinstance(exc, LocalReadError):
                 raise
             state, reason = classify_failure(exc)

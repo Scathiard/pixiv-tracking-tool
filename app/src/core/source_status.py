@@ -13,8 +13,9 @@ from datetime import timezone
 from sqlalchemy import select
 
 from .catalogue_revision import bump_catalogue_revision
-from .models import ApplicationState, ArchiveIntent, Artist, Work, utcnow
+from .models import ApplicationState, ArchiveIntent, Artist, OperationItem, Work, utcnow
 from .tasks import ItemResult, ItemSpec, safe_failure
+from ..request_policy import ShutdownRequested, TaskRemoteRetry
 
 ARTIST_PREFIX = "artist_source:"
 SOURCE_STATES = ("available", "unavailable", "private", "deleted")
@@ -238,11 +239,12 @@ class SourceStatus:
             if not self.apply_available("artist", artist_id, data, version, account):
                 return None
             return {**data, "_source_observation": {"version": version, "account_id": account}}
-        except Exception as exc:
-            if isinstance(exc, LocalReadError):
+        except (Exception, TaskRemoteRetry) as exc:
+            inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+            if isinstance(inner, LocalReadError):
                 raise
             if self.account_context() == account:
-                self.apply_failure("artist", artist_id, exc, version, account)
+                self.apply_failure("artist", artist_id, inner, version, account)
             raise
 
     def check_artist(self, artist_id):
@@ -272,11 +274,23 @@ class ArtistSourceHandler:
         try:
             result = self.source_status.check_artist(item.target["artist_id"])
             return ItemResult("succeeded" if result["applied"] else "skipped", result)
-        except Exception as exc:
+        except ShutdownRequested:
+            raise
+        except (Exception, TaskRemoteRetry) as exc:
+            if isinstance(exc, TaskRemoteRetry):
+                inner = exc.error
+                detail = safe_failure(inner)
+                unsent = detail.get("status") is None and detail.get("failure_code") in ("api_rate_limit", "image_rate_limit")
+                attempts = 0
+                if getattr(context, "item_id", None) is not None:
+                    with self.source_status.database.read() as session:
+                        stored_item = session.get(OperationItem, context.item_id)
+                        if stored_item is not None:
+                            attempts = stored_item.attempts
+                if detail.get("retryable") and (unsent or attempts < 3):
+                    raise
+                exc = inner
             if isinstance(exc, LocalReadError):
-                raise
-            from ..request_policy import ShutdownRequested
-            if isinstance(exc, ShutdownRequested):
                 raise
             _, reason = classify_failure(exc)
             failure = safe_failure(exc)

@@ -149,12 +149,15 @@ class BookmarkService:
             future = self._refresh_executor.submit(self.sync_recent_bookmarks)
             self._sync_future = future
             self._futures.add(future)
-        future.add_done_callback(self._recent_sync_done)
+        future.add_done_callback(lambda done, acct=account: self._recent_sync_done(done, acct))
         return {"scheduled": True}
 
-    def _recent_sync_done(self, future):
+    def _recent_sync_done(self, future, account=None):
         # No UI success is inferred from this opportunistic background scan.
         # Failed/offline scans leave the watermark untouched and may retry later.
+        if account is not None and (future.cancelled() or future.exception() is not None):
+            with self._lock:
+                self._last_sync.pop(account, None)
         with self._idle:
             self._futures.discard(future)
             self._idle.notify_all()
@@ -197,6 +200,7 @@ class BookmarkService:
             return 0
         applied = []
         with self.database.write() as session:
+            session.info["bookmark_only_write"] = True
             if self._account_context() != account_context:
                 return 0
             works = list(session.scalars(select(Work).where(Work.pixiv_illust_id.in_(set(ids)),
@@ -534,10 +538,14 @@ class BookmarkService:
             # behind the earlier operation, while repeats remain idempotent.
             if kind == "refresh" or existing.kind == "write" and existing.desired == desired:
                 return None
-        pending_total = session.scalar(select(func.count()).select_from(
-            BookmarkOperation).where(BookmarkOperation.status == "pending"))
+        pending_statement = select(func.count()).select_from(BookmarkOperation).where(
+            BookmarkOperation.status == "pending")
+        if kind == "write":
+            pending_statement = pending_statement.where(BookmarkOperation.kind == "write")
+        pending_total = session.scalar(pending_statement)
         if pending_total >= self.max_pending:
             raise RuntimeError("收藏操作繁忙，请稍后重试")
+        session.info["bookmark_only_write"] = True
         fact = session.get(RemoteBookmark, work_id)
         if fact is None:
             fact = RemoteBookmark(work_id=work_id, value=None,
@@ -593,6 +601,7 @@ class BookmarkService:
 
     def _begin_observations(self, session, work_ids):
         """Reserve using an explicitly owned transaction; no I/O or cache publication."""
+        session.info["bookmark_only_write"] = True
         ids = list(dict.fromkeys(work_ids))
         results = {work_id: None for work_id in ids}
         for start in range(0, len(ids), 900):
@@ -760,7 +769,18 @@ class BookmarkService:
             if operation_id in self._auto_refresh_ids and self._latest_auto_refresh_work_id != work_id:
                 return None
         if hasattr(self.remote, "read_bookmark_bound"):
-            value = self.remote.read_bookmark_bound(pixiv_id, account)
+            try:
+                value = self.remote.read_bookmark_bound(pixiv_id, account)
+            except Exception as exc:
+                if getattr(exc, "failure_code", None) != "api_token_refreshed":
+                    raise
+                if self._stopping.is_set():
+                    from ..request_policy import ShutdownRequested
+                    raise ShutdownRequested() from exc
+                if self._account_id() != account:
+                    from ..request_policy import AccountChanged
+                    raise AccountChanged() from exc
+                value = self.remote.read_bookmark_bound(pixiv_id, account)
         else:
             value = self.remote.read_bookmark(pixiv_id)
         if self._account_id() != account:

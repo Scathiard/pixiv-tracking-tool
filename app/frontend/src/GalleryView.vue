@@ -156,7 +156,12 @@ function restart() {
   catalogueRevision = undefined; generation = undefined; expired.value = false
   clearTimeout(refreshTimer); refreshTimer = 0
   const seed = props.initialBatch
-  const prepared = seed !== consumedSeed ? matchingGallerySeed(seed, props.query, props.startIndex, props.pageSize, props.continuous) : undefined
+  const prepared = seed !== consumedSeed ? (
+    matchingGallerySeed(seed, props.query, props.startIndex, props.pageSize, props.continuous)
+    || (seed && seed.query === props.query && seed.pageSize === props.pageSize && seed.continuous === props.continuous
+        && props.startIndex >= seed.data.offset && props.startIndex < seed.data.offset + seed.data.items.length
+        ? seed.data : undefined)
+  ) : undefined
   if (prepared) {
     consumedSeed = seed
     emit('seedConsumed')
@@ -300,7 +305,22 @@ onMounted(() => {
   restart()
 })
 onBeforeUnmount(() => { request.cancel(); restoration.cancel(); profileRequest.cancel(); observer?.disconnect(); profileObserver?.disconnect(); clearTimeout(refreshTimer); clearTimeout(animationIdleTimer); cancelAnimationFrame(scrollFrame); window.removeEventListener('archive-updated', archiveUpdated); document.removeEventListener('visibilitychange', visibilityChanged) })
-defineExpose({isAtBeginning: () => (!props.continuous ? page.value === 0 : start.value === 0) && (viewport.value?.scrollTop || 0) < 4})
+defineExpose({
+  isAtBeginning: () => (!props.continuous ? page.value === 0 : start.value === 0) && (viewport.value?.scrollTop || 0) < 4,
+  snapshot: (): GalleryBatch | null => works.value.length ? {
+    items: works.value.slice(),
+    offset: start.value,
+    total: total.value,
+    total_exact: totalExact.value,
+    ordinal_exact: ordinalExact.value,
+    has_more: hasMore.value,
+    has_previous: hasPrevious.value,
+    generation,
+    ceiling: Number(new URLSearchParams(props.query).get('ceiling')) || 0,
+    as_of: new URLSearchParams(props.query).get('as_of') || '',
+    catalogue_revision: catalogueRevision,
+  } : null,
+})
 </script>
 <template>
   <section class="gallery-view" aria-label="本地图库">

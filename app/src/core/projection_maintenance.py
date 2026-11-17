@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from . import diagnostics
 
+from collections import OrderedDict
 import json
 import math
 import re
+from threading import Lock
 import time
 from functools import lru_cache
 from types import SimpleNamespace
@@ -156,6 +158,7 @@ def _source_triggers(connection):
 def install_projections(connection):
     """Install empty projections/triggers in an explicit new/candidate transaction."""
     from .task_indexes import create_task_indexes
+    invalidate_work_state_cache()
     store.install(connection)
     install_state_cache(connection)
     tasks.install(connection)
@@ -571,6 +574,7 @@ def reconcile_works(session, work_ids, *, resource_ids=None, display_ids=None, r
                     _work_resources(connection, work)
         with diagnostics.span("projection.work.states", count=len(works)):
             states = _current_states(session, works, source_ids=displays)
+        invalidate_work_state_cache(ids)
         for work_id in ids:
             work = works.get(work_id)
             if work is None:
@@ -628,12 +632,16 @@ def maintain_projections(session):
         detail['count'] = len(dirty)
     if not dirty:
         return {"works": 0, "revisions": 0, "operations": 0, "items": 0}
+    session.info['had_dirty_projections'] = True
     entities = {}
     for entity, identity in dirty:
         entities.setdefault(entity, set()).add(identity)
     from .source_read_projection import DIRTY_ENTITIES
     if set(entities) - ({"work", "resource_work", "revision", "lifecycle_revision", "physical_asset", "physical_derivative", "operation", "item", "scope", "scope_definition", "generation", "task_status", "display_work", "display_revision", "card_work", "card_artist"} | DIRTY_ENTITIES):
         raise store.ProjectionUnavailable('unrecognized dirty source identity; explicit repair is required')
+    if (set(entities) & {"generation", "resource_work", "physical_asset", "physical_derivative"}
+            and not session.info.get("bookmark_only_write")):
+        session.info["media_access_invalidated"] = True
     works = {int(value) for value in entities.get("work", ())}
     task_works = set()
     operations = entities.get("operation", set())
@@ -713,6 +721,8 @@ def maintain_projections(session):
 
 def rebuild_projections(session):
     """Explicit candidate backfill/repair; source records remain untouched."""
+    invalidate_work_state_cache()
+    session.info["media_access_invalidated"] = True
     session.flush()
     connection = session.connection()
     connection.exec_driver_sql('UPDATE read_model_meta SET ready=0 WHERE id=1')
@@ -758,6 +768,7 @@ def verify_projections(session):
     """Explicit full candidate validation; this is never an ordinary read path."""
     from .archive_state import raw_work_states
     from .library import Library
+    invalidate_work_state_cache()
     connection = session.connection()
     validate_projection_schema(connection)
     generation = store.require_ready(connection)
@@ -850,10 +861,24 @@ def verify_projections(session):
     return {"works": len(source_ids), "revisions": len(revision_ids), "generation": generation}
 
 
-_HISTORY_WINNER_LOCK = __import__('threading').Lock()
+_HISTORY_WINNER_LOCK = Lock()
 _HISTORY_WINNER_KEY = None
 _HISTORY_WINNER_EPOCH = 0
 _HISTORY_WINNER_MAP = {}
+
+_WORK_STATE_LOCK = Lock()
+_WORK_STATE_KEY = None
+_WORK_STATE_MAP = OrderedDict()
+_MAX_WORK_STATE_CACHE = 32768
+
+
+def invalidate_work_state_cache(work_ids=None):
+    with _WORK_STATE_LOCK:
+        if work_ids is None:
+            _WORK_STATE_MAP.clear()
+        else:
+            for work_id in work_ids:
+                _WORK_STATE_MAP.pop(int(work_id), None)
 
 
 def invalidate_history_winners(work_ids=None):
@@ -898,47 +923,85 @@ def _cached_task_winners(session, connection, selected, history_ids):
 
 def read_work_states(session, works):
     """Compose current parent state for only the requested Work identities."""
+    global _WORK_STATE_KEY
     from .archive_state import _processing, _recovery
     works = list(works)
     connection = session.connection()
     store.session_generation(session)
-    ids = sorted({work.id for work in works})
+    work_types = {work.id: getattr(work, 'type', None) for work in works}
+    ids = sorted(work_types)
+    use_cache = 'read_projection_generation' in session.info
+    db_key = (id(session.bind), str(getattr(session.bind, 'url', '')))
     result = {}
     idle = SimpleNamespace(item_state=None, operation_state=None, operation_id=None, reason=None, concern=None)
     for start in range(0, len(ids), 240):
         selected = ids[start:start + 240]
-        placeholders = ','.join('?' for _ in selected)
-        with diagnostics.span('read.work_states.execute', selected_count=len(selected)):
-            rows = connection.exec_driver_sql(f'''SELECT s.work_id,s.value,o.work_type,r.thumbnail,r.gif,l.value
-            FROM read_work_state s JOIN read_work_order o ON o.work_id=s.work_id
-            LEFT JOIN read_resource_totals r ON r.scope='work:'||s.work_id
-            LEFT JOIN application_state l ON l.key='maintenance_work:'||s.work_id
-            WHERE s.work_id IN ({placeholders})''', tuple(selected))
-        observing = diagnostics.enabled()
-        consumed, decode_seconds = 0, 0.0
-        snapshots, history_ids = {}, set()
-        with diagnostics.span('read.work_states.consume', selected_count=len(selected)) as observation:
-            try:
-                for work_id, encoded, work_type, thumbnail, gif, ledger_value in rows:
-                    consumed += 1
-                    began = time.perf_counter() if observing else 0
-                    try:
-                        value = json.loads(encoded)
-                        archive, source_update = value['archive'], value['source_update']
-                        ledger = json.loads(ledger_value) if ledger_value is not None else {}
-                        ledger = ledger if isinstance(ledger, dict) else {}
-                        local_gap = not thumbnail or (work_type == 'ugoira' and not gif)
-                        snapshots[work_id] = (value, ledger, local_gap)
-                        if archive['missing'] or local_gap or source_update['pending']:
-                            history_ids.add(work_id)
-                    finally:
-                        if observing:
-                            decode_seconds += time.perf_counter() - began
-            finally:
-                observation.update(row_count=consumed, decode_ms=decode_seconds * 1000)
+        snapshots = {}
+        if use_cache:
+            with _WORK_STATE_LOCK:
+                if _WORK_STATE_KEY != db_key:
+                    _WORK_STATE_MAP.clear()
+                    _WORK_STATE_KEY = db_key
+                for work_id in selected:
+                    entry = _WORK_STATE_MAP.get(work_id)
+                    if entry is not None:
+                        _WORK_STATE_MAP.move_to_end(work_id)
+                        snapshots[work_id] = entry
+        missing = [work_id for work_id in selected if work_id not in snapshots]
+        if missing:
+            placeholders = ','.join('?' for _ in missing)
+            need_work_type = any(not isinstance(work_types.get(work_id), str) for work_id in missing)
+            with diagnostics.span('read.work_states.execute', selected_count=len(missing)):
+                if need_work_type:
+                    rows = connection.exec_driver_sql(f'''SELECT s.work_id,s.value,o.work_type,r.thumbnail,r.gif,l.value
+                    FROM read_work_state s JOIN read_work_order o ON o.work_id=s.work_id
+                    LEFT JOIN read_resource_totals r ON r.scope='work:'||s.work_id
+                    LEFT JOIN application_state l ON l.key='maintenance_work:'||s.work_id
+                    WHERE s.work_id IN ({placeholders})''', tuple(missing))
+                else:
+                    rows = connection.exec_driver_sql(f'''SELECT s.work_id,s.value,NULL,r.thumbnail,r.gif,l.value
+                    FROM read_work_state s
+                    LEFT JOIN read_resource_totals r ON r.scope='work:'||s.work_id
+                    LEFT JOIN application_state l ON l.key='maintenance_work:'||s.work_id
+                    WHERE s.work_id IN ({placeholders})''', tuple(missing))
+            observing = diagnostics.enabled()
+            consumed, decode_seconds = 0, 0.0
+            fetched_entries = {}
+            with diagnostics.span('read.work_states.consume', selected_count=len(missing)) as observation:
+                try:
+                    for work_id, encoded, row_type, thumbnail, gif, ledger_value in rows:
+                        consumed += 1
+                        began = time.perf_counter() if observing else 0
+                        try:
+                            work_type = row_type if need_work_type else work_types[work_id]
+                            value = json.loads(encoded)
+                            ledger = json.loads(ledger_value) if ledger_value is not None else {}
+                            ledger = ledger if isinstance(ledger, dict) else {}
+                            local_gap = not thumbnail or (work_type == 'ugoira' and not gif)
+                            entry = (value, ledger, local_gap)
+                            snapshots[work_id] = entry
+                            fetched_entries[work_id] = entry
+                        finally:
+                            if observing:
+                                decode_seconds += time.perf_counter() - began
+                finally:
+                    observation.update(row_count=consumed, decode_ms=decode_seconds * 1000)
+            if use_cache and fetched_entries:
+                with _WORK_STATE_LOCK:
+                    if _WORK_STATE_KEY == db_key:
+                        for work_id, entry in fetched_entries.items():
+                            _WORK_STATE_MAP[work_id] = entry
+                            _WORK_STATE_MAP.move_to_end(work_id)
+                        while len(_WORK_STATE_MAP) > _MAX_WORK_STATE_CACHE:
+                            _WORK_STATE_MAP.popitem(last=False)
+        history_ids = {
+            work_id
+            for work_id, (value, _, local_gap) in snapshots.items()
+            if value['archive']['missing'] or local_gap or value['source_update']['pending']
+        }
         # Historical failures only affect processing while a relevant gap
         # remains. Active work is still composed for every requested identity.
-        if 'read_projection_generation' in session.info:
+        if use_cache:
             task_winners = _cached_task_winners(session, connection, selected, history_ids)
         else:
             task_winners = tasks.winners(connection, selected, history_ids=history_ids)

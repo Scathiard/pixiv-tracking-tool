@@ -65,6 +65,14 @@ const removePrompt = ref(false)
 const galleryAnchor = ref(0), galleryReset = ref(0), readerReset = ref(0), pageSize = ref(100), ordinaryIndex = ref(0), desiredIndex = ref(0)
 const continuous = ref(false)
 const gallerySeed = ref<GallerySeed | null>(null)
+let lastGallerySnapshot: {seed: GallerySeed} | null = null
+function captureGallerySnapshot() {
+  const batch = mode.value === 'gallery' ? galleryView.value?.snapshot() : null
+  if (!batch) return
+  lastGallerySnapshot = {
+    seed: {query: scope.value, anchor: batch.offset, pageSize: pageSize.value, continuous: continuous.value, data: batch},
+  }
+}
 const readingVisit = ref<ReadingVisit | null>(null), readingOrder = ref<ReadingOrder>('sequential')
 const flowOrdinalKnown = ref(true)
 const readingEnded = ref(false), totalExact = ref(true), cursorExpired = ref(false)
@@ -242,7 +250,7 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
     if (push) route(true)
     return
   }
-  openingKey = null; invalidateOrdinaryReading(); navigationPhase.value = '正在定位作品…'
+  openingKey = null; invalidateOrdinaryReading(); lastGallerySnapshot = null; navigationPhase.value = '正在定位作品…'
   const ticket = navigation.begin(); infoRequest.cancel(); pending.value = true; error.value = ''
   failedNavigation = () => { void initialize(query, path, push, saveHome) }
   let preparedVisit: ReadingVisit | null = null, preparedFeed: CursorReading | null = null, preparedNeighbors: CursorNeighbors | null = null
@@ -250,11 +258,13 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
     const seed = await readLibraryEntry(query, path, pageSize.value, continuous.value, ticket.signal)
     const batch = seed.data, params = new URLSearchParams(seed.query)
     const match = path.match(/^\/illust\/(\d+)$/)
-    let openingDetail: WorkDetail | null = null, openingAnchor: Anchor | null = null
+    let openingDetail: WorkDetail | null = null, openingAnchor: Anchor | null = null, selectedBatch: PageBatch | null = null
     if (match) {
       const id = Number(match[1])
-      preparedNeighbors = await api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, seed.query), {signal: ticket.signal})
-      openingDetail = await ordinaryReading.readOpening(seed.query, id, new URLSearchParams(query).get('revision_id'), ticket.signal)
+      ;[preparedNeighbors, openingDetail] = await Promise.all([
+        api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, seed.query), {signal: ticket.signal}),
+        ordinaryReading.readOpening(seed.query, id, new URLSearchParams(query).get('revision_id'), ticket.signal),
+      ])
       navigationPhase.value = '正在准备图片，当前画面会保留…'
       await preparePageImage(openingDetail.pages[0], ticket.signal)
       openingAnchor = {work_id: id, work_index: 0, page: 0, index: 0, offset: 0}
@@ -262,8 +272,10 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
       if (readingOrder.value === 'random') {
         preparedVisit = await startVisit(seed.query, ticket.signal)
       } else preparedFeed = new CursorReading(seed.query)
-      const first = (preparedFeed ? await preparedFeed.load(0, 1, ticket.signal) : await visitPages(preparedVisit!, readingOrder.value, 0, 1, ticket.signal)).items[0]
+      selectedBatch = preparedFeed ? await preparedFeed.load(0, 4, ticket.signal) : await visitPages(preparedVisit!, readingOrder.value, 0, 4, ticket.signal)
+      const first = selectedBatch.items[0]
       if (!first) throw new Error('当前范围已变化，请刷新图库')
+      await preparePageImage(first, ticket.signal)
       openingAnchor = {work_id: first.work_id, work_index: first.work_index, page: first.page, index: first.index, offset: 0}
     }
     if (!ticket.current()) return
@@ -292,7 +304,10 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
         ingestBookmark(openingDetail.id, openingDetail.bookmark); refreshBookmark(openingDetail.id)
         observeCatalogueData(openingDetail.catalogue_revision)
         mode.value = 'reader'
-      } else { mode.value = 'feed'; flowOrdinalKnown.value = true; infoWork.value = null }
+      } else {
+        mode.value = 'feed'; flowOrdinalKnown.value = true; infoWork.value = null
+        if (selectedBatch) streamInitialOpening.value = {sessionKey: sessionKey.value, batch: selectedBatch}
+      }
     }
     route(push)
     if (openingDetail && preparedNeighbors) {
@@ -350,7 +365,7 @@ async function randomTarget(page: PageData | null, signal: AbortSignal) {
         ? randomLocation.anchor : await locateVisit(visit, page.work_id, 'random', 0, signal) : null
       const index = found ? found.index + (page?.page || 0) : 0
       navigationPhase.value = '正在读取当前作品页…'
-      const batch = await visitPages(visit, 'random', index, 1, signal)
+      const batch = await visitPages(visit, 'random', index, 4, signal)
       const first = batch.items[0]
       if (!first || page && (first.work_id !== page.work_id || first.page !== page.page)) throw new Error('当前作品页已不在此阅读范围内，请返回后重试')
       navigationPhase.value = '正在准备当前页原图，当前画面会保留…'
@@ -397,6 +412,10 @@ async function openWork(index: number, push = true, selectedRevision?: string | 
         target = {id: selected.id, cursor: selected.cursor || data.boundaries?.[difference > 0 ? cards.length - 1 : 0], revision_id: selected.revision_id}
       }
     }
+    const initialTargetId = target.id
+    const initialRevision = selectedRevision || target.revision_id
+    const prefetchedOpening = ordinaryReading.readOpening(query, initialTargetId, initialRevision, ticket.signal)
+    prefetchedOpening.catch(() => undefined)
     let neighbors: CursorNeighbors
     try {
       neighbors = await ordinaryReading.readNeighbors(query, target, target.cursor ? ordinaryNeighbors.value?.generation : undefined, ticket.signal,
@@ -409,17 +428,32 @@ async function openWork(index: number, push = true, selectedRevision?: string | 
       // the user's original direction. Invalid/hidden anchors remain explicit.
       const anchorId = !identity && difference ? currentWork.value!.id : target.id
       invalidateOrdinaryReading()
-      const rebased = await ordinaryReading.readNeighbors(query, {id: anchorId}, undefined, ticket.signal)
       ordinaryRankKnown.value = false
-      if (!identity && difference) {
-        const neighbor = rebased[direction]
-        if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
-        target = {id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id}
-        neighbors = await ordinaryReading.readNeighbors(query, target, rebased.generation, ticket.signal)
-      } else neighbors = rebased
+      let rebased: CursorNeighbors | null = null
+      let fallbackNeighbors: CursorNeighbors | null = null
+      try {
+        rebased = await ordinaryReading.readNeighbors(query, {id: anchorId}, undefined, ticket.signal)
+      } catch (anchorFailure) {
+        if (anchorId === target.id) throw anchorFailure
+        ticket.signal.throwIfAborted()
+        fallbackNeighbors = await ordinaryReading.readNeighbors(query, {id: target.id}, undefined, ticket.signal)
+      }
+      if (rebased) {
+        if (!identity && difference) {
+          const neighbor = rebased[direction]
+          if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
+          target = {id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id}
+          neighbors = await ordinaryReading.readNeighbors(query, target, rebased.generation, ticket.signal)
+        } else neighbors = rebased
+      } else {
+        neighbors = fallbackNeighbors!
+      }
     }
     navigationPhase.value = '正在读取作品信息…'
-    const opening = await ordinaryReading.readOpening(query, target.id, selectedRevision || target.revision_id, ticket.signal)
+    const resolvedRevision = selectedRevision || target.revision_id
+    const opening = target.id === initialTargetId && resolvedRevision === initialRevision
+      ? await prefetchedOpening
+      : await ordinaryReading.readOpening(query, target.id, resolvedRevision, ticket.signal)
     const detail = {...opening, bookmark: bookmarkState(target.id) || opening.bookmark}
     navigationPhase.value = '正在准备图片，当前画面会保留…'
     const displayReady = preparePageImage(detail.pages[0], ticket.signal)
@@ -488,6 +522,15 @@ function createStreamSource(feed: CursorReading | null, visit: ReadingVisit | nu
     if (index == null || index < 0) return null
     const fork = order === 'sequential' ? feed!.fork() : null
     const source = createStreamSource(fork, visit, order, query, ordinalKnown)
+    if (direction < 0 && page.index - page.page > index) {
+      const last = page.index - page.page - 1
+      const start = Math.max(index, last - 3)
+      const batch = await source.loader(start, last - start + 1, signal)
+      signal.throwIfAborted()
+      const target = batch.items.find(item => item.index === last)
+      if (!target) throw new Error('上一件作品的末页暂时无法读取')
+      return {batch, target, ...source, tail: true}
+    }
     let batch = await source.loader(index, 4, signal)
     signal.throwIfAborted()
     let target = batch.items.find(item => item.index === index)
@@ -511,6 +554,7 @@ const streamSource = computed(() => {
 })
 async function enterFeed(push = true, fromCurrent = true) {
   if (!total.value) return
+  captureGallerySnapshot()
   clearTimeout(searchTimer); railRequest.cancel()
   navigationPhase.value = '正在打开流式阅览…'
   const ticket = navigation.begin(); pending.value = true; error.value = ''
@@ -562,6 +606,33 @@ async function recoverFeed(page: PageData | null) {
 }
 function gallery(push = true) {
   cancelBookmarkRefresh()
+  if (ready.value && section.value === 'library' && mode.value !== 'gallery' && !cursorExpired.value) {
+    adjacentPreload?.abort()
+    navigation.cancel()
+    pending.value = false
+    error.value = ''
+    activePage.value = null
+    currentWork.value = null
+    infoWork.value = null
+    infoOpen.value = false
+    filterOpen.value = false
+    const cached = lastGallerySnapshot?.seed
+    if (
+      cached &&
+      cached.query === scope.value &&
+      cached.pageSize === pageSize.value &&
+      cached.continuous === continuous.value &&
+      galleryAnchor.value >= cached.data.offset &&
+      galleryAnchor.value < cached.data.offset + cached.data.items.length
+    ) {
+      gallerySeed.value = cached
+    } else {
+      gallerySeed.value = null
+    }
+    mode.value = 'gallery'
+    route(push)
+    return
+  }
   void initialize(freshLibraryQuery(section.value === 'library' ? scope.value : homeScope.value, true), '/', push)
 }
 let openingConsumedSession: string | null = null
@@ -613,16 +684,28 @@ async function task(kind: string, workId?: number) {
     await taskPanel.value?.showTask(result.operation_id)
   } catch (failure) { message(failure instanceof Error ? failure.message : '任务未能提交', true) }
 }
+async function readCursorNeighborsWithRebase(id: number, cursor?: string) {
+  try {
+    return await api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, scope.value, cursor ? {cursor} : {}))
+  } catch (failure) {
+    if (failure instanceof ApiReadError && failure.code === 'cursor_expired' && cursor) {
+      return await api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, scope.value))
+    }
+    throw failure
+  }
+}
 async function nextIdentity() {
   if (mode.value === 'reader' && currentWork.value) {
-    const nearby = await api<CursorNeighbors>(url(`/api/works/${currentWork.value.id}/cursor-neighbors`, scope.value, ordinaryCursor.value ? {cursor: ordinaryCursor.value} : {}))
-    return nearby.next ? {id: nearby.next.work_id, round: 0} : null
+    const nearby = await readCursorNeighborsWithRebase(currentWork.value.id, ordinaryCursor.value || undefined)
+    const chosen = nearby.next || nearby.previous
+    return chosen ? {id: chosen.work_id, round: 0} : null
   }
   if (mode.value === 'feed' && activePage.value) {
     const page = activePage.value
     if (readingOrder.value === 'sequential') {
-      const nearby = await api<CursorNeighbors>(url(`/api/works/${page.work_id}/cursor-neighbors`, scope.value, page.work_cursor ? {cursor: page.work_cursor} : {}))
-      return nearby.next ? {id: nearby.next.work_id, round: 0} : null
+      const nearby = await readCursorNeighborsWithRebase(page.work_id, page.work_cursor)
+      const chosen = nearby.next || nearby.previous
+      return chosen ? {id: chosen.work_id, round: 0} : null
     }
     const batch = await visitPages(readingVisit.value!, readingOrder.value, page.next_work_index, 1, new AbortController().signal)
     const next = batch.items[0]
@@ -658,24 +741,47 @@ async function hidden() {
   if (!infoWork.value) return
   const work = infoWork.value
   const hiding = !work.is_hidden
+  const showHidden = new URLSearchParams(scope.value).get('show_hidden') === '1'
+  let next: {id: number; round: number} | null = null
   try {
-    const next = work.is_hidden ? null : await nextIdentity()
-    await write(`/api/works/${work.id}/preferences`, {hidden: !work.is_hidden}, 'PATCH')
-    if (!work.is_hidden) await continueAfterRemoval(work.id, next)
-    else { work.is_hidden = false; invalidateWorkCache(work.id); invalidateOrdinaryReading() }
-    message(hiding ? '已隐藏作品' : '已取消隐藏')
+    if (hiding && !showHidden) {
+      try { next = await nextIdentity() } catch { /* Fall back cleanly if cursor lookup fails */ }
+    }
+    await write(`/api/works/${work.id}/preferences`, {hidden: hiding}, 'PATCH')
+  } catch (failure) {
+    message(failure instanceof Error ? failure.message : '操作失败', true)
+    return
   }
-  catch (failure) { message(failure instanceof Error ? failure.message : '操作失败', true) }
+  work.is_hidden = hiding
+  if (currentWork.value?.id === work.id) currentWork.value.is_hidden = hiding
+  lastGallerySnapshot = null
+  if (hiding && !showHidden) {
+    try { await continueAfterRemoval(work.id, next) }
+    catch (failure) { message(failure instanceof Error ? failure.message : '已隐藏，但下一件作品未能载入', true) }
+  } else {
+    invalidateWorkCache(work.id)
+    invalidateOrdinaryReading()
+  }
+  message(hiding ? '已隐藏作品' : '已取消隐藏')
 }
 async function bookmarkSync() { if (infoWork.value) try { await syncBookmark(infoWork.value.id) } catch (failure) { message(failure instanceof Error ? failure.message : '收藏状态未能核对', true) } }
 async function remove() {
   if (!infoWork.value) return
   removePrompt.value = false
+  const id = infoWork.value.id
+  let next: {id: number; round: number} | null = null
+  let result: {operation_id: string}
   try {
-    const id = infoWork.value.id, next = await nextIdentity()
-    const result = await write<{operation_id: string}>('/api/works/delete', {work_ids: [id], confirmed: true})
-    await continueAfterRemoval(id, next); await taskPanel.value?.showTask(result.operation_id)
-  } catch (failure) { message(failure instanceof Error ? failure.message : '删除未成功', true) }
+    try { next = await nextIdentity() } catch { /* Fall back cleanly if cursor lookup fails */ }
+    result = await write<{operation_id: string}>('/api/works/delete', {work_ids: [id], confirmed: true})
+  } catch (failure) {
+    message(failure instanceof Error ? failure.message : '删除未成功', true)
+    return
+  }
+  lastGallerySnapshot = null
+  try { await continueAfterRemoval(id, next) }
+  catch (failure) { message(failure instanceof Error ? failure.message : '已加入删除任务，但下一件作品未能载入', true) }
+  await taskPanel.value?.showTask(result.operation_id)
 }
 async function changeReadingOrder(value: string) {
   const order: ReadingOrder = value === 'random' ? 'random' : 'sequential'
@@ -751,7 +857,7 @@ function changeRail(rail: 'all' | 'recent' | 'favorites') {
   if (rail !== 'all') params.set(rail, '1')
   void initialize(params.toString(), '/', true, true)
 }
-function openFromGallery(index: number, work: WorkCard) { ordinaryRankKnown.value = galleryOrdinalKnown.value; detailOrigin.value = 'gallery'; void openWork(index, true, undefined, {id: work.id, cursor: work.cursor, revision_id: work.revision_id}) }
+function openFromGallery(index: number, work: WorkCard) { captureGallerySnapshot(); ordinaryRankKnown.value = galleryOrdinalKnown.value; detailOrigin.value = 'gallery'; void openWork(index, true, undefined, {id: work.id, cursor: work.cursor, revision_id: work.revision_id}) }
 function tagFilter(tag: string) {
   const params = new URLSearchParams(homeScope.value)
   params.delete('ceiling'); params.delete('as_of'); params.delete('favorites'); params.delete('recent'); params.delete('tags_exclude'); params.delete('scope_id'); writeTagValues(params, [tag])
@@ -772,6 +878,8 @@ async function rateWork(id: number, value: number) {
     if (infoWork.value?.id === id) infoWork.value.rating = value
     if (currentWork.value?.id === id) currentWork.value.rating = value
     if (activePage.value?.work_id === id) activePage.value.rating = value
+    const snapshotCard = lastGallerySnapshot?.seed.data.items.find(item => item.id === id)
+    if (snapshotCard) snapshotCard.rating = value
     invalidateWorkCache(id)
     invalidateOrdinaryReading()
   } catch (failure) { message(failure instanceof Error ? failure.message : '评分未能保存', true) }
@@ -817,7 +925,7 @@ function backFromDetail() {
   gallery()
 }
 function brandHome() { detailOrigin.value = 'gallery'; void initialize(homeScope.value, '/', true) }
-function foreground() { recentRatings.value.clear(); void loadScopes(); queueFilterWarm(); resumeBookmarkPolling(); if (hiddenCatalogueUpdate) void checkForNewWorks(); if (section.value === 'library' && mode.value !== 'gallery') { const id = activePage.value?.work_id || currentWork.value?.id; if (id) refreshBookmark(id) } }
+function foreground() { void loadScopes(); queueFilterWarm(); resumeBookmarkPolling(); if (hiddenCatalogueUpdate) void checkForNewWorks(); if (section.value === 'library' && mode.value !== 'gallery') { const id = activePage.value?.work_id || currentWork.value?.id; if (id) refreshBookmark(id) } }
 function chooseTheme(theme: 'dark' | 'light', _event: MouseEvent) {
   document.body.dataset.theme = theme
   try { localStorage.setItem('pixiv-local-theme', theme) } catch { /* optional */ }
@@ -930,6 +1038,8 @@ async function checkForNewWorks(reveal = false) {
   }
 }
 function archiveUpdated() {
+  lastGallerySnapshot = null
+  recentRatings.value.clear()
   invalidateFilterCatalogue()
   invalidateWorkCache()
   invalidateOrdinaryReading()

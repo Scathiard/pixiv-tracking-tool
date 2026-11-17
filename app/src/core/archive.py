@@ -20,6 +20,7 @@ from .models import (
     TrackingPolicy, Work, WorkTag, WorkRevision, RevisionAsset, RevisionDerivative, utcnow,
 )
 from .tasks import ItemResult, ItemSpec, safe_failure
+from ..request_policy import TaskRemoteRetry
 from .revisions import (latest_revision, ensure_legacy_revision, observe_revision, revision_assets, revision_derivatives, bind_derivative, bind_asset, revision_directory, refresh_for_record, refresh_revision, project_revision, asset_entries)
 from .tag_translations import merge_tag_translations, stored_translations
 
@@ -165,12 +166,13 @@ class ArchiveHandler:
             result = self._save_work_observation(artist_id, data, work_id=work_id,
                 revision=revision, source_version=source_version, bookmark_version=version,
                 account=account, account_context=account_context)
-        except Exception as exc:
-            if isinstance(exc, LocalReadError):
+        except (Exception, TaskRemoteRetry) as exc:
+            inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+            if isinstance(inner, LocalReadError):
                 raise
             # A valid source can disagree with the retained local page count.
             # Keep that positive fact without replacing any archived pages.
-            if (isinstance(exc, WorkMetadataConflict) and isinstance(data, dict)
+            if (isinstance(inner, WorkMetadataConflict) and isinstance(data, dict)
                     and str(data.get("illust_id", "")) == str(remote_id)):
                 if self.source_status:
                     if self._bookmark_account() == account:
@@ -179,9 +181,9 @@ class ArchiveHandler:
                     self._record_availability(work_id, "available", None)
             elif self.source_status:
                 if self._bookmark_account() == account:
-                    self.source_status.apply_failure("work", work_id, exc, source_version, account)
-            elif getattr(exc, "failure_code", None) in ("work_unavailable", "work_private"):
-                state = "private" if exc.failure_code == "work_private" else "unavailable"
+                    self.source_status.apply_failure("work", work_id, inner, source_version, account)
+            elif getattr(inner, "failure_code", None) in ("work_unavailable", "work_private"):
+                state = "private" if inner.failure_code == "work_private" else "unavailable"
                 reason = ("主站提示作品不可公开获取，已有存档保留" if state == "private" else
                           "主站暂时无法获取此作品，尚不能确认是否删除；已有存档保留")
                 self._record_availability(work_id, state, reason)
@@ -532,10 +534,11 @@ class ArchiveHandler:
                                 if needs_metadata and not deferred:
                                     try:
                                         metadata = self.client.get_ugoira_metadata(str(data["illust_id"]))
-                                    except Exception as exc:
-                                        if isinstance(exc, LocalReadError):
+                                    except (Exception, TaskRemoteRetry) as exc:
+                                        inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+                                        if isinstance(inner, LocalReadError):
                                             raise
-                                        metadata_error = safe_failure(exc)
+                                        metadata_error = safe_failure(inner)
                             observation = sources.get(str(data["illust_id"]), {})
                             work_id = self._save_remote_work(artist_id, data, context=context, metadata=metadata, metadata_error=metadata_error,
                                 expected_work_id=observation.get("work_id"), expected_revision=observation.get("revision"),
@@ -553,10 +556,13 @@ class ArchiveHandler:
                     specs.append(ItemSpec(f"checked-artist-{artist_id}", "checked", {"artist_id": artist_id}, "checking", "artists"))
                     with self.database.write() as session:
                         session.get(Artist, artist_id).last_checked_at = utcnow()
-                except Exception as exc:
-                    if isinstance(exc, LocalReadError):
+                except (Exception, TaskRemoteRetry) as exc:
+                    inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+                    if isinstance(inner, LocalReadError):
                         raise
-                    specs.append(ItemSpec(f"artist-error-{artist_id}", "error", safe_failure(exc), "checking", "artists"))
+                    if not specs and (isinstance(exc, TaskRemoteRetry) or safe_failure(inner).get("retryable")):
+                        raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
+                    specs.append(ItemSpec(f"artist-error-{artist_id}", "error", safe_failure(inner), "checking", "artists"))
                 context.report("checking", index + 1, len(ids), "artists", "已检查画师")
             return specs
         else:
@@ -570,10 +576,13 @@ class ArchiveHandler:
                     context.queue.materialize_in_transaction(session, context.operation_id, work_specs)
             except SuppressedWork:
                 specs.append(ItemSpec(f"suppressed-{work_id}", "skip", {"work_id": work_id, "message": "作品已删除，旧任务不再处理"}, "checking", "works"))
-            except Exception as exc:
-                if isinstance(exc, LocalReadError):
+            except (Exception, TaskRemoteRetry) as exc:
+                inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
+                if isinstance(inner, LocalReadError):
                     raise
-                specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(exc), "work_id": work_id}, "checking", "works"))
+                if not specs and (isinstance(exc, TaskRemoteRetry) or safe_failure(inner).get("retryable")):
+                    raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
+                specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(inner), "work_id": work_id}, "checking", "works"))
             context.report("inventory", index + 1, len(work_ids), "works", "已清点作品")
         return specs
 
@@ -798,7 +807,8 @@ class ArchiveHandler:
                             directory = revision_directory(work, work_revision, work.artist.directory or f"artist_{work.artist.pixiv_user_id}")
                             assets = revision_assets(session, work_revision)
                             missing = [asset for asset in assets if asset.state != "verified"]
-                except Exception as exc:
+                except (Exception, TaskRemoteRetry) as exc:
+                    exc = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                     if isinstance(exc, LocalReadError):
                         raise
                     # Animation subresource failure does not establish a work fact.
@@ -809,7 +819,8 @@ class ArchiveHandler:
                             and callable(getattr(self.client, "get_illust_detail", None))):
                         try:
                             self._refresh_work(work.artist_id, work.pixiv_illust_id, work_id)
-                        except Exception as detail_exc:
+                        except (Exception, TaskRemoteRetry) as detail_exc:
+                            detail_exc = detail_exc.error if isinstance(detail_exc, TaskRemoteRetry) else detail_exc
                             if isinstance(detail_exc, LocalReadError):
                                 raise
                             exc = detail_exc
@@ -1081,6 +1092,7 @@ class ArchiveHandler:
             return ItemResult(detail={"message": "预览已核验，无需再次生成"})
         relative, staged = self.publisher.staging()
         source_version = None
+        prepared = False
         try:
             if item.kind == "download":
                 self.downloader.download(target["url"], staged, context.report_bytes)
@@ -1123,6 +1135,7 @@ class ArchiveHandler:
             journal_id = self.publisher.prepare(record_id, relative, target["path"], verified,
                 derivative=derivative, item_id=context.item_id, expected_revision=target["revision"],
                 source_version=(source_version or self._source_version(record)) if derivative else None, requested_url=requested_url, expected_source_fingerprint=target.get("expected_fingerprint"))
+            prepared = True
             state = self.publisher.publish(journal_id)
             if state == "committed" and not derivative:
                 self._clear_remote_attention_if_complete(work.id)
@@ -1146,6 +1159,9 @@ class ArchiveHandler:
                     refresh_for_record(session, stored)
                     bump_catalogue_revision(session)
             raise
+        finally:
+            if not prepared:
+                staged.unlink(missing_ok=True)
 
     def _execute_metadata(self, item):
         if item.kind == "metadata_work":

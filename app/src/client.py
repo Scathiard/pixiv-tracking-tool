@@ -488,7 +488,8 @@ class PixivClient:
             from .auth import _try_refresh_token
             with refresh_scope(generation):
                 _try_refresh_token()
-            raise PixivRequestError(response.status_code, "收藏核对登录已更新，请重试回读")
+            raise PixivRequestError(response.status_code, "收藏核对登录已更新，请重试回读",
+                retryable=True, failure_code="api_token_refreshed")
         result = _checked_response(response)
         self._note_api_limit(response, result)
         if "error" in result:

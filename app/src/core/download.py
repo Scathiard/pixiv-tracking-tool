@@ -76,7 +76,8 @@ class AssetDownloader:
             time.sleep(wait)
 
     def _admit_request(self):
-        if getattr(self._task_context, "context", None) is None:
+        context = getattr(self._task_context, "context", None)
+        if context is None:
             return self._before_request()
         cls = type(self)
         with cls._lock:
@@ -87,7 +88,9 @@ class AssetDownloader:
             wait = cls._last_request + 1.0 - now
             cls._last_request = max(now, cls._last_request + 1.0)
         if wait > 0:
+            context.checkpoint()
             time.sleep(wait)
+            context.checkpoint()
 
     @classmethod
     def _note_limit(cls, response):

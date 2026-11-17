@@ -17,11 +17,13 @@ TABLES = ('read_task_parent', 'read_task_item_fact', 'read_task_work_parent', 'r
 _TASK_PROJECTION_GENERATION = 0
 
 
-def bump_task_projection_generation(work_ids=()):
+def bump_task_projection_generation(work_ids=None):
     global _TASK_PROJECTION_GENERATION
+    if work_ids is not None and not work_ids:
+        return
     _TASK_PROJECTION_GENERATION += 1
     from .projection_maintenance import invalidate_history_winners
-    invalidate_history_winners(None if not work_ids else work_ids)
+    invalidate_history_winners(work_ids)
 
 
 def has_active_local(connection):
@@ -102,12 +104,15 @@ def reconcile_item(connection, item_id):
         if work_id is not None:
             _refresh_group(connection, operation_id, work_id)
     affected = {work_id for _, work_id in groups if work_id is not None}
-    bump_task_projection_generation(None if any(work_id is None for _, work_id in groups) else affected)
+    for op_id in {operation_id for operation_id, work_id in groups if work_id is None}:
+        affected.update(connection.exec_driver_sql(
+            'SELECT work_id FROM read_operation_scope WHERE operation_id=?', (op_id,)).scalars())
+    if affected:
+        bump_task_projection_generation(affected)
     return set()
 
 
 def reconcile_scope(connection, operation_id, *, membership_unchanged=False):
-    bump_task_projection_generation()
     parent = connection.exec_driver_sql('SELECT operation_id FROM read_task_parent WHERE operation_id=?',(operation_id,)).first()
     if parent is None:
         return set()
@@ -116,10 +121,13 @@ def reconcile_scope(connection, operation_id, *, membership_unchanged=False):
         members = set(connection.exec_driver_sql(
             "SELECT DISTINCT CAST(value AS INTEGER) FROM operations,json_each(operations.parameters,'$.work_ids') WHERE operations.id=? AND CAST(value AS INTEGER) IS NOT NULL",(operation_id,)).scalars())
         removed, added = old - members, members - old
+        affected = old | members
         if removed:
             connection.exec_driver_sql('DELETE FROM read_operation_scope WHERE operation_id=? AND work_id=?', [(operation_id, item) for item in sorted(removed)])
         if added:
             connection.exec_driver_sql('INSERT INTO read_operation_scope VALUES(?,?)', [(operation_id, item) for item in sorted(added)])
+    else:
+        affected = set(connection.exec_driver_sql('SELECT work_id FROM read_operation_scope WHERE operation_id=?', (operation_id,)).scalars())
     running, pending, history = _item_ids(connection, operation_id, None)
     # Existing source counter is transaction-live and avoids reading all items.
     any_item = connection.exec_driver_sql('SELECT 1 FROM read_task_operation_counts WHERE operation_id=? LIMIT 1', (operation_id,)).first()
@@ -127,18 +135,22 @@ def reconcile_scope(connection, operation_id, *, membership_unchanged=False):
         ON CONFLICT(operation_id) DO UPDATE SET running_id=excluded.running_id,
         pending_id=excluded.pending_id,history_id=excluded.history_id,unplanned=excluded.unplanned''',
         (operation_id, running, pending, history, int(not any_item)))
+    if affected:
+        bump_task_projection_generation(affected)
     return set()
 
 
 def reconcile_operation(connection, operation_id):
-    bump_task_projection_generation()
     parent = _parent(connection, operation_id)
-    old = connection.exec_driver_sql('SELECT operation_id FROM read_task_parent WHERE operation_id=?',(operation_id,)).first()
+    old = connection.exec_driver_sql('SELECT kind,state FROM read_task_parent WHERE operation_id=?',(operation_id,)).first()
     if parent is None:
+        bump_task_projection_generation()
         connection.exec_driver_sql('DELETE FROM read_task_parent WHERE operation_id=?', (operation_id,))
         for table in ('read_task_item_fact','read_task_work_parent','read_task_scope_best','read_operation_scope'):
             connection.exec_driver_sql(f'DELETE FROM {table} WHERE operation_id=?', (operation_id,))
         return set()
+    if old is None or old[0] != parent[1] or old[1] != parent[2]:
+        bump_task_projection_generation()
     connection.exec_driver_sql('''INSERT INTO read_task_parent VALUES(?,?,?,?,?)
         ON CONFLICT(operation_id) DO UPDATE SET kind=excluded.kind,state=excluded.state,
         created_at=excluded.created_at,updated_at=excluded.updated_at''', tuple(parent))

@@ -186,7 +186,7 @@ class MissingMediaMaintenance:
                             changed = True
                             continue
                         if rejected or rate_limited:
-                            delay = (900, 3600, 21600, 86400)[min(attempts - 1, 3)]
+                            delay = (900, 3600, 21600, 86400)[min(max(0, attempts - 1), 3)]
                         else:
                             delay = min(86400, 300 * 2 ** min(max(0, attempts - 1), 8))
                         if type(retry_after) in (int, float):
@@ -323,7 +323,7 @@ class MissingMediaMaintenance:
         # The manual operation already owns verification and repair for its
         # fixed scope. Do not create duplicate automatic operations mid-flight.
         with self.database.read() as session:
-            if session.scalar(select(Operation.id).where(Operation.kind == "reconcile",
+            if session.scalar(select(Operation.id).where(Operation.kind.in_(("reconcile", "compare")),
                     Operation.state.in_(ACTIVE)).limit(1)):
                 return []
         self._reconcile(now)

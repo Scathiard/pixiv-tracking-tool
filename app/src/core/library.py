@@ -757,11 +757,14 @@ class Library:
             raise KeyError(work_id)
         return row
 
-    def _cursor_metadata(self, session, filters, rows, ceiling, generation):
+    def _cursor_metadata(self, session, filters, rows, ceiling, generation, *, known_more=None, known_previous=None):
         tokens = [self._encode_cursor(filters, generation, ceiling, row[0], row[1]) for row in rows]
-        more = bool(rows and self._seek_rows(session, filters, ceiling, boundary=rows[-1], limit=1))
-        previous = bool(rows and self._seek_rows(session, filters, ceiling,
-            boundary=rows[0], direction="previous", limit=1))
+        if not rows:
+            more, previous = False, False
+        else:
+            more = known_more if known_more is not None else bool(self._seek_rows(session, filters, ceiling, boundary=rows[-1], limit=1))
+            previous = known_previous if known_previous is not None else bool(self._seek_rows(session, filters, ceiling,
+                boundary=rows[0], direction="previous", limit=1))
         return {"boundaries": tokens, "next_cursor": tokens[-1] if more else None,
                 "previous_cursor": tokens[0] if previous else None,
                 "has_more": more, "has_previous": previous, "generation": generation}
@@ -795,13 +798,20 @@ class Library:
                 if not decoded:
                     boundary = self._anchor_row(session, anchor_work_id, filters, ceiling)
             rows = self._seek_rows(session, filters, ceiling, boundary=boundary,
-                direction=direction, inclusive=anchor_work_id is not None, limit=limit)
+                direction=direction, inclusive=anchor_work_id is not None, limit=limit + 1)
+            has_extra = len(rows) > limit
+            rows = rows[:limit]
             if direction == "previous":
                 rows.reverse()
+            known_more = has_extra if direction == "next" else None
+            known_previous = (has_extra if direction == "previous"
+                              else False if (boundary is None and anchor_work_id is None)
+                              else None)
             scope = self._fast_scope(filters)
             indexed = scope is not None and ceiling == current_ceiling
             total = common_count(session.connection(), scope) if indexed else None
-            metadata = self._cursor_metadata(session, filters, rows, ceiling, generation)
+            metadata = self._cursor_metadata(session, filters, rows, ceiling, generation,
+                known_more=known_more, known_previous=known_previous)
             views, works, operations, revision = self._hydrate_window(session, [row[0] for row in rows], compact=compact)
             for view, token in zip(views, metadata["boundaries"]):
                 view["cursor"] = token
@@ -844,18 +854,37 @@ class Library:
             result = {"index": None, "generation": generation, "ceiling": ceiling,
                 "continuation_rebased": bool(decoded and decoded["generation"] != generation),
                 "anchor_cursor": self._encode_cursor(filters, generation, ceiling, *row)}
-            for name, direction in (("previous", "previous"), ("next", "next")):
-                near = self._seek_rows(session, filters, ceiling, boundary=row, direction=direction, limit=1)
+            near_rows = {
+                name: self._seek_rows(session, filters, ceiling, boundary=row, direction=direction, limit=1)
+                for name, direction in (("previous", "previous"), ("next", "next"))
+            }
+            neighbor_ids = [near[0][0] for near in near_rows.values() if near]
+            cards = {}
+            if neighbor_ids:
+                marks = ",".join("?" for _ in neighbor_ids)
+                for wid, rev_id, wtype, pcount in session.connection().exec_driver_sql(
+                    f"SELECT work_id, revision_id, type, page_count FROM read_gallery_cards WHERE work_id IN ({marks})",
+                    tuple(neighbor_ids),
+                ):
+                    cards[wid] = (rev_id, wtype, pcount)
+            for name, near in near_rows.items():
                 if not near:
                     result[name] = None
                     continue
-                neighbor = session.scalar(select(Work).where(Work.id == near[0][0]).options(
-                    load_only(Work.id, Work.default_revision_id, Work.type, Work.page_count, raiseload=True)))
-                snapshot = selected_snapshots(session, [neighbor], compact=True).get(neighbor.id)
-                result[name] = {"work_id": neighbor.id, "revision_id": snapshot.id if snapshot else None,
-                    "page_count": 1 if (snapshot.type if snapshot else neighbor.type) == "ugoira"
-                        else (snapshot.page_count if snapshot else neighbor.page_count),
-                    "cursor": self._encode_cursor(filters, generation, ceiling, *near[0])}
+                neighbor_id = near[0][0]
+                if neighbor_id in cards:
+                    rev_id, wtype, pcount = cards[neighbor_id]
+                    result[name] = {"work_id": neighbor_id, "revision_id": rev_id,
+                        "page_count": 1 if wtype == "ugoira" else pcount,
+                        "cursor": self._encode_cursor(filters, generation, ceiling, *near[0])}
+                else:
+                    neighbor = session.scalar(select(Work).where(Work.id == neighbor_id).options(
+                        load_only(Work.id, Work.default_revision_id, Work.type, Work.page_count, raiseload=True)))
+                    snapshot = selected_snapshots(session, [neighbor], compact=True).get(neighbor.id)
+                    result[name] = {"work_id": neighbor.id, "revision_id": snapshot.id if snapshot else None,
+                        "page_count": 1 if (snapshot.type if snapshot else neighbor.type) == "ugoira"
+                            else (snapshot.page_count if snapshot else neighbor.page_count),
+                        "cursor": self._encode_cursor(filters, generation, ceiling, *near[0])}
             return result
 
     def cursor_feed(self, filters=LibraryFilter(), *, limit=48, cursor=None,

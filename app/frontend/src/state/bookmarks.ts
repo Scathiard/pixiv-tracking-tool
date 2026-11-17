@@ -8,6 +8,7 @@ const states = reactive(new Map<number, BookmarkState>())
 const lastRead = new Map<number, number>()
 const polling = new Map<number, number>()
 const pollFlights = new Map<number, AbortController>()
+const pollKinds = new Map<number, 'write' | 'refresh'>()
 const inFlight = reactive(new Set<number>())
 const writing = reactive(new Map<number, number>())
 const userOperations = new Set<string>()
@@ -105,7 +106,7 @@ export function ingestBookmark(id: number, incoming: unknown, schedulePolling = 
   }
   states.delete(id); states.set(id, normalized); trim()
   if (normalized.status === 'pending' && normalized.operation_id) {
-    if (schedulePolling) poll(id, normalized.operation_id)
+    if (schedulePolling) poll(id, normalized.operation_id, 0, normalized.kind === 'refresh' ? 'refresh' : 'write')
   }
   else stopPoll(id)
   return normalized
@@ -114,11 +115,13 @@ function stopPoll(id: number) {
   const timer = polling.get(id)
   if (timer !== undefined) clearTimeout(timer)
   polling.delete(id)
+  pollKinds.delete(id)
   pollFlights.get(id)?.abort()
   pollFlights.delete(id)
 }
-function poll(id: number, operationId: string, attempt = 0) {
+function poll(id: number, operationId: string, attempt = 0, kind: 'write' | 'refresh' = states.get(id)?.kind === 'refresh' ? 'refresh' : 'write') {
   if (polling.has(id) || pollFlights.has(id) || document.hidden) return
+  pollKinds.set(id, kind)
   const timer = window.setTimeout(async () => {
     polling.delete(id)
     const controller = new AbortController()
@@ -143,7 +146,8 @@ function poll(id: number, operationId: string, attempt = 0) {
       retry = attempt < 8 && states.get(id)?.operation_id === operationId
     } finally {
       if (pollFlights.get(id) === controller) pollFlights.delete(id)
-      if (retry && !controller.signal.aborted) poll(id, operationId, attempt + 1)
+      if (retry && !controller.signal.aborted) poll(id, operationId, attempt + 1, kind)
+      else if (!retry && !polling.has(id) && pollKinds.get(id) === kind) pollKinds.delete(id)
     }
   }, Math.min(5000, 250 + attempt * 450))
   polling.set(id, timer)
@@ -163,7 +167,10 @@ export async function readBookmark(id: number, force = false) {
   finally { inFlight.delete(id) }
 }
 export async function syncBookmark(id: number, automatic = false) {
-  if (inFlight.has(id)) throw new Error('正在核对收藏状态，请稍后再试')
+  if (inFlight.has(id)) {
+    if (automatic) return states.get(id) ?? null
+    throw new Error('正在核对收藏状态，请稍后再试')
+  }
   lastRead.set(id, Date.now())
   inFlight.add(id)
   try { return ingestBookmark(id, await write<unknown>(`/api/works/${id}/bookmark/refresh${automatic ? '?automatic=1' : ''}`, {})) }
@@ -182,7 +189,12 @@ export function refreshBookmark(id: number) {
     void syncBookmark(current, true).catch(() => undefined)
   }, delay)
 }
-export function cancelBookmarkRefresh() { clearTimeout(refreshTimer); queuedRefresh = 0 }
+export function cancelBookmarkRefresh() {
+  clearTimeout(refreshTimer); queuedRefresh = 0
+  for (const [id, kind] of [...pollKinds]) {
+    if (kind === 'refresh') stopPoll(id)
+  }
+}
 export function syncRecentBookmarks() { return write('/api/bookmarks/sync-recent', {}) }
 export async function addBookmark(id: number) {
   return toggleBookmark(id, true)

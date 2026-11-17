@@ -1259,9 +1259,11 @@ class TaskQueue:
                 return False
             self._set_operation_state(operation, "planning", start=True)
             operation.phase = "checking"
+            auth_refreshed_before = bool((operation.result or {}).get("plan_auth_refreshed"))
             operation.result = {**operation.result, "planning_complete": False}
             kind, parameters = operation.kind, operation.parameters
         context = TaskContext(self, operation_id, kind=kind)
+        context.allow_token_refresh = not auth_refreshed_before
         failure = None
         try:
             context.checkpoint()
@@ -1282,6 +1284,11 @@ class TaskQueue:
         except (AccountChanged, RequestDeferred, LocalReadError) as exc:
             _task_event("task.plan_deferred", operation_id, reason=type(exc).__name__,
                 expected_delay_seconds=getattr(exc, "retry_after", 0.2), requests_sent=context.requests_sent)
+            if getattr(context, "auth_refreshed", False):
+                with self.database.write() as session:
+                    operation = session.get(Operation, operation_id)
+                    if operation is not None:
+                        operation.result = {**(operation.result or {}), "plan_auth_refreshed": True}
             self._defer_plan(operation_id, getattr(exc, "retry_after", 0.2),
                 getattr(exc, "user_message", "等待本地容量或新的账号连接"))
             return False
@@ -1451,6 +1458,8 @@ class TaskQueue:
                     OperationItem.operation_id == operation_id, OperationItem.item_key.in_(item.depends_on))).all())
             superseded = all(dependency_states.get(key) in ("succeeded", "skipped") for key in item.depends_on)
             if superseded and item.kind == "discover_page" and item.target.get("incremental") == "incremental-v1":
+                dependency_failed = False
+            elif item.kind == "bookmark_artist" and all(dependency_states.get(key) in ("succeeded", "skipped", "failed") for key in item.depends_on):
                 dependency_failed = False
         if dependency_failed:
             result = ItemResult("skipped" if superseded else "not_executed", {"message": "前置保存决定已改变，此项不再执行" if superseded else "前置步骤未成功，此项尚未执行"})

@@ -46,28 +46,34 @@ class ArtistProfiles:
             return
         _, original = self.publisher.staging()
         _, preview = self.publisher.staging()
-        self.downloader.download(url, original)
-        verify_media(original, "image")
-        verified = build_thumbnail(original, preview, size=(256, 256))
-        relative = f".profiles/{artist_id}/{verified.sha256}.webp"
-        target = contained_path(self.publisher.root, relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with preview.open("rb+") as handle:
-            os.fsync(handle.fileno())
-        # Content-addressed cache publication precedes the database pointer. A
-        # crash leaves either the old pointer or an intact new file, never half
-        # an avatar. Unreferenced stages/caches are retained for later cleanup.
-        if target.exists():
-            if verify_media(target, "thumbnail").sha256 != verified.sha256:
-                raise ValueError("本地头像缓存校验失败，已有头像保留")
-        else:
-            os.rename(preview, target)
-        with self.database.write() as session:
-            artist = session.get(Artist, artist_id)
-            if artist is not None and self._owns_observation(session, artist, data):
-                artist.avatar_path = relative
-                artist.profile_refreshed_at = utcnow()
-                bump_catalogue_revision(session)
+        try:
+            self.downloader.download(url, original)
+            verify_media(original, "image")
+            verified = build_thumbnail(original, preview, size=(256, 256))
+            relative = f".profiles/{artist_id}/{verified.sha256}.webp"
+            target = contained_path(self.publisher.root, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with preview.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            # Content-addressed cache publication precedes the database pointer. A
+            # crash leaves either the old pointer or an intact new file, never half
+            # an avatar. Unreferenced stages/caches are retained for later cleanup.
+            if target.exists():
+                if verify_media(target, "thumbnail").sha256 != verified.sha256:
+                    raise ValueError("本地头像缓存校验失败，已有头像保留")
+            else:
+                os.rename(preview, target)
+            with self.database.write() as session:
+                artist = session.get(Artist, artist_id)
+                if artist is not None and self._owns_observation(session, artist, data):
+                    artist.avatar_path = relative
+                    artist.profile_refreshed_at = utcnow()
+                    bump_catalogue_revision(session)
+        finally:
+            if original is not None:
+                original.unlink(missing_ok=True)
+            if preview is not None:
+                preview.unlink(missing_ok=True)
 
     @staticmethod
     def _owns_observation(session, artist, data):
