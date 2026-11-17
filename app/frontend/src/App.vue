@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiReadError, preparePageImage, url, write } from './api'
 import { LatestIntent } from './interaction'
-import { freshLibraryQuery } from './positions'
+import { freshLibraryQuery, positionKey } from './positions'
 import { readLibraryEntry, type GallerySeed } from './state/libraryEntry'
 import { normalizeGalleryBatch, archiveNotice, archiveStatus, localAssetReason, hasNewWorks, isOlderCatalogue, sourceInaccessible, sourceNotice, sourceStatusLabel, type Anchor, type CursorGalleryBatch, type GalleryBatch, type WorkCard, type Mode, type PageData, type PageBatch, type PageLoader, type WorkDetail } from './types'
 import { observeCatalogueData, queueCatalogueUpdate } from './state/catalogue'
@@ -65,12 +65,19 @@ const removePrompt = ref(false)
 const galleryAnchor = ref(0), galleryReset = ref(0), readerReset = ref(0), pageSize = ref(100), ordinaryIndex = ref(0), desiredIndex = ref(0)
 const continuous = ref(false)
 const gallerySeed = ref<GallerySeed | null>(null)
-let lastGallerySnapshot: {seed: GallerySeed} | null = null
-function captureGallerySnapshot() {
-  const batch = mode.value === 'gallery' ? galleryView.value?.snapshot() : null
-  if (!batch) return
-  lastGallerySnapshot = {
-    seed: {query: scope.value, anchor: batch.offset, pageSize: pageSize.value, continuous: continuous.value, data: batch},
+const savedGalleryAnchors = new Map<string, number>()
+function rememberGalleryAnchor(explicitIndex?: number, force = false) {
+  if (!force && (section.value !== 'library' || mode.value !== 'gallery')) return
+  const key = positionKey(scope.value)
+  const batch = force || mode.value !== 'gallery' ? null : galleryView.value?.snapshot()
+  const raw = explicitIndex ?? galleryAnchor.value
+  const anchor = batch
+    ? Math.max(batch.offset, Math.min(raw, batch.offset + Math.max(0, batch.items.length - 1)))
+    : raw
+  savedGalleryAnchors.set(key, Math.max(0, anchor))
+  if (savedGalleryAnchors.size > 48) {
+    const oldest = savedGalleryAnchors.keys().next().value
+    if (oldest !== undefined) savedGalleryAnchors.delete(oldest)
   }
 }
 const readingVisit = ref<ReadingVisit | null>(null), readingOrder = ref<ReadingOrder>('sequential')
@@ -181,7 +188,10 @@ function editFilter(item: SavedScope | 'new' | null = null) {
 }
 function openScope(item: SavedScope, flow = false) {
   closeMobileMenu()
-  void initialize(scopeQuery(item.filters, item.id), flow ? '/flow' : '/', true, true)
+  rememberGalleryAnchor()
+  const nextQuery = scopeQuery(item.filters, item.id)
+  savedGalleryAnchors.delete(positionKey(nextQuery))
+  void initialize(nextQuery, flow ? '/flow' : '/', true, true)
 }
 async function saveScope(name: string, query: string) {
   const source = editingScope.value
@@ -212,7 +222,7 @@ async function deleteScope() {
     const wasSelected = selectedScope.value?.id === item.id
     scopes.value = result.items
     deletingScope.value = null
-    if (wasSelected) void initialize('', '/', true, true)
+    if (wasSelected) { savedGalleryAnchors.delete('all'); void initialize('', '/', true, true) }
     message('已删除范围')
   } catch (failure) { message(failure instanceof Error ? failure.message : '删除范围失败', true) }
 }
@@ -237,7 +247,7 @@ function route(push: boolean) {
   internalRoute = target.fullPath
   void router[push ? 'push' : 'replace'](target).catch(() => { internalRoute = '' })
 }
-async function initialize(query: string, path = '/', push = false, saveHome = false) {
+async function initialize(query: string, path = '/', push = false, saveHome = false, preservePosition = false) {
   cancelBookmarkRefresh()
   clearTimeout(searchTimer)
   newContentRequest.cancel(); checkingNewContent.value = false; newContentAgain = false; revealNewContent = false
@@ -250,12 +260,22 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
     if (push) route(true)
     return
   }
-  openingKey = null; invalidateOrdinaryReading(); lastGallerySnapshot = null; navigationPhase.value = '正在定位作品…'
+  openingKey = null; invalidateOrdinaryReading(); navigationPhase.value = '正在定位作品…'
+  const savedAnchor = preservePosition && path === '/' ? savedGalleryAnchors.get(positionKey(query)) : undefined
+  let entryQuery = query
+  if (savedAnchor !== undefined) {
+    const entryParams = new URLSearchParams(query)
+    const savedPage = Math.floor(savedAnchor / pageSize.value) + 1
+    if (!entryParams.has('page') || Number(entryParams.get('page')) === savedPage) {
+      entryParams.set('page', String(savedPage))
+      entryQuery = entryParams.toString()
+    }
+  }
   const ticket = navigation.begin(); infoRequest.cancel(); pending.value = true; error.value = ''
-  failedNavigation = () => { void initialize(query, path, push, saveHome) }
+  failedNavigation = () => { void initialize(query, path, push, saveHome, preservePosition) }
   let preparedVisit: ReadingVisit | null = null, preparedFeed: CursorReading | null = null, preparedNeighbors: CursorNeighbors | null = null
   try {
-    const seed = await readLibraryEntry(query, path, pageSize.value, continuous.value, ticket.signal)
+    const seed = await readLibraryEntry(entryQuery, path, pageSize.value, continuous.value, ticket.signal)
     const batch = seed.data, params = new URLSearchParams(seed.query)
     const match = path.match(/^\/illust\/(\d+)$/)
     let openingDetail: WorkDetail | null = null, openingAnchor: Anchor | null = null, selectedBatch: PageBatch | null = null
@@ -286,7 +306,19 @@ async function initialize(query: string, path = '/', push = false, saveHome = fa
     if (saveHome) setHomeScope(query)
     section.value = 'library'
     searchText.value = params.get('q') || ''; sortChoice.value = params.get('sort') || 'newest'
-    galleryAnchor.value = seed.anchor; gallerySeed.value = path === '/' ? seed : null; galleryOrdinalKnown.value = true
+    let targetAnchor = seed.anchor
+    if (savedAnchor !== undefined && path === '/' && seed.data.items.length) {
+      const first = seed.data.offset
+      const last = first + seed.data.items.length - 1
+      if (savedAnchor >= first && (savedAnchor <= last || !seed.data.has_more)) {
+        targetAnchor = Math.max(first, Math.min(savedAnchor, last))
+      } else {
+        targetAnchor = Math.max(first, Math.min(savedAnchor, seed.data.total > 0 ? seed.data.total - 1 : first))
+        if (targetAnchor > last) targetAnchor = seed.anchor
+      }
+    }
+    const targetSeed = path === '/' ? (targetAnchor === seed.anchor ? seed : {...seed, anchor: targetAnchor}) : null
+    galleryAnchor.value = targetAnchor; gallerySeed.value = targetSeed; galleryOrdinalKnown.value = true
     galleryReset.value++
     mode.value = 'gallery'; ready.value = true; pending.value = false; newContent.value = false
     filterOpen.value = false; infoOpen.value = false; activePage.value = null; currentAnchor.value = null; zoomPage.value = null
@@ -469,6 +501,7 @@ async function openWork(index: number, push = true, selectedRevision?: string | 
     initialAnchor.value = {work_id: detail.id, work_index: index, page: 0, index: 0, offset: 0}
     activePage.value = null; currentAnchor.value = initialAnchor.value
     if (previousMode === 'feed') detailOrigin.value = 'feed'
+    if (detailOrigin.value === 'gallery') rememberGalleryAnchor(index, true)
     readerReset.value++; mode.value = 'reader'; section.value = 'library'; filterOpen.value = false; galleryAnchor.value = index
     observeCatalogueData(detail.catalogue_revision)
     preloadAdjacent(neighbors)
@@ -554,7 +587,7 @@ const streamSource = computed(() => {
 })
 async function enterFeed(push = true, fromCurrent = true) {
   if (!total.value) return
-  captureGallerySnapshot()
+  rememberGalleryAnchor()
   clearTimeout(searchTimer); railRequest.cancel()
   navigationPhase.value = '正在打开流式阅览…'
   const ticket = navigation.begin(); pending.value = true; error.value = ''
@@ -616,24 +649,17 @@ function gallery(push = true) {
     infoWork.value = null
     infoOpen.value = false
     filterOpen.value = false
-    const cached = lastGallerySnapshot?.seed
-    if (
-      cached &&
-      cached.query === scope.value &&
-      cached.pageSize === pageSize.value &&
-      cached.continuous === continuous.value &&
-      galleryAnchor.value >= cached.data.offset &&
-      galleryAnchor.value < cached.data.offset + cached.data.items.length
-    ) {
-      gallerySeed.value = cached
-    } else {
-      gallerySeed.value = null
-    }
+    gallerySeed.value = null
+    const savedAnchor = savedGalleryAnchors.get(positionKey(scope.value))
+    if (savedAnchor !== undefined) galleryAnchor.value = savedAnchor
+    galleryReset.value++
     mode.value = 'gallery'
     route(push)
     return
   }
-  void initialize(freshLibraryQuery(section.value === 'library' ? scope.value : homeScope.value, true), '/', push)
+  const targetQuery = section.value === 'library' ? scope.value : homeScope.value
+  const preserve = section.value === 'library' && !cursorExpired.value
+  void initialize(freshLibraryQuery(targetQuery, !preserve), '/', push, false, preserve)
 }
 let openingConsumedSession: string | null = null
 const loader = computed<PageLoader>(() => {
@@ -754,7 +780,6 @@ async function hidden() {
   }
   work.is_hidden = hiding
   if (currentWork.value?.id === work.id) currentWork.value.is_hidden = hiding
-  lastGallerySnapshot = null
   if (hiding && !showHidden) {
     try { await continueAfterRemoval(work.id, next) }
     catch (failure) { message(failure instanceof Error ? failure.message : '已隐藏，但下一件作品未能载入', true) }
@@ -778,7 +803,6 @@ async function remove() {
     message(failure instanceof Error ? failure.message : '删除未成功', true)
     return
   }
-  lastGallerySnapshot = null
   try { await continueAfterRemoval(id, next) }
   catch (failure) { message(failure instanceof Error ? failure.message : '已加入删除任务，但下一件作品未能载入', true) }
   await taskPanel.value?.showTask(result.operation_id)
@@ -844,7 +868,15 @@ function setHomeScope(query: string) {
   try { localStorage.setItem('pixiv-local-home-scope', homeScope.value) } catch { /* optional */ }
 }
 function galleryFocused(index: number) { galleryAnchor.value = index }
-function filter(query: string) { void initialize(query, '/', true, true) }
+function galleryPage(index: number) {
+  if (Math.floor(galleryAnchor.value / pageSize.value) !== index) galleryAnchor.value = index * pageSize.value
+  route(false)
+}
+function filter(query: string) {
+  rememberGalleryAnchor()
+  savedGalleryAnchors.delete(positionKey(query))
+  void initialize(query, '/', true, true)
+}
 function refresh() { const params = new URLSearchParams(scope.value); params.delete('ceiling'); params.delete('as_of'); void initialize(params.toString()) }
 function retryNavigation() {
   if (failedNavigation) failedNavigation(); else refresh()
@@ -852,16 +884,22 @@ function retryNavigation() {
 function galleryTotal(count: number, exact: boolean) { total.value = count; totalExact.value = exact }
 function recoveredGallery(seed: GallerySeed) { galleryOrdinalKnown.value = false; scope.value = seed.query; galleryAnchor.value = seed.anchor; gallerySeed.value = seed; galleryReset.value++; total.value = seed.data.total; totalExact.value = seed.data.total_exact !== false; route(false) }
 function changeRail(rail: 'all' | 'recent' | 'favorites') {
+  rememberGalleryAnchor()
   const params = new URLSearchParams(selectedScope.value ? '' : scope.value)
   for (const name of ['ceiling', 'as_of', 'page', 'favorites', 'recent']) params.delete(name)
   if (rail !== 'all') params.set(rail, '1')
-  void initialize(params.toString(), '/', true, true)
+  const nextQuery = params.toString()
+  savedGalleryAnchors.delete(positionKey(nextQuery))
+  void initialize(nextQuery, '/', true, true)
 }
-function openFromGallery(index: number, work: WorkCard) { captureGallerySnapshot(); ordinaryRankKnown.value = galleryOrdinalKnown.value; detailOrigin.value = 'gallery'; void openWork(index, true, undefined, {id: work.id, cursor: work.cursor, revision_id: work.revision_id}) }
+function openFromGallery(index: number, work: WorkCard) { galleryAnchor.value = index; rememberGalleryAnchor(index); ordinaryRankKnown.value = galleryOrdinalKnown.value; detailOrigin.value = 'gallery'; void openWork(index, true, undefined, {id: work.id, cursor: work.cursor, revision_id: work.revision_id}) }
 function tagFilter(tag: string) {
+  rememberGalleryAnchor()
   const params = new URLSearchParams(homeScope.value)
   params.delete('ceiling'); params.delete('as_of'); params.delete('favorites'); params.delete('recent'); params.delete('tags_exclude'); params.delete('scope_id'); writeTagValues(params, [tag])
-  void initialize(params.toString(), '/', true, true)
+  const nextQuery = params.toString()
+  savedGalleryAnchors.delete(positionKey(nextQuery))
+  void initialize(nextQuery, '/', true, true)
 }
 async function openFolder(id: number) {
   try { await api(`/illust/${id}/open-folder`, {method: 'POST'}) }
@@ -878,8 +916,6 @@ async function rateWork(id: number, value: number) {
     if (infoWork.value?.id === id) infoWork.value.rating = value
     if (currentWork.value?.id === id) currentWork.value.rating = value
     if (activePage.value?.work_id === id) activePage.value.rating = value
-    const snapshotCard = lastGallerySnapshot?.seed.data.items.find(item => item.id === id)
-    if (snapshotCard) snapshotCard.rating = value
     invalidateWorkCache(id)
     invalidateOrdinaryReading()
   } catch (failure) { message(failure instanceof Error ? failure.message : '评分未能保存', true) }
@@ -890,28 +926,37 @@ function search() {
   if (composing.value) return
   clearTimeout(searchTimer)
   searchTimer = window.setTimeout(() => {
+    rememberGalleryAnchor()
     const params = new URLSearchParams(scope.value)
     for (const name of ['ceiling', 'as_of', 'page']) params.delete(name)
     if (searchText.value.trim()) params.set('q', searchText.value.trim()); else params.delete('q')
-    void initialize(params.toString(), '/', false, true)
+    const nextQuery = params.toString()
+    savedGalleryAnchors.delete(positionKey(nextQuery))
+    void initialize(nextQuery, '/', false, true)
   }, 280)
 }
 function sort() {
+  rememberGalleryAnchor()
   const params = new URLSearchParams(scope.value)
   for (const name of ['ceiling', 'as_of', 'page']) params.delete(name)
-  params.set('sort', sortChoice.value); void initialize(params.toString(), '/', true, true)
+  params.set('sort', sortChoice.value)
+  const nextQuery = params.toString()
+  savedGalleryAnchors.delete(positionKey(nextQuery))
+  void initialize(nextQuery, '/', true, true)
 }
-function showArtists(id: number | null = null) { clearTimeout(searchTimer); adjacentPreload?.abort(); navigation.cancel(); railRequest.cancel(); infoRequest.cancel(); pending.value = false; error.value = ''; section.value = 'artists'; artistId.value = id; filterOpen.value = false; infoOpen.value = false; route(true) }
-function showSettings() { clearTimeout(searchTimer); adjacentPreload?.abort(); navigation.cancel(); railRequest.cancel(); infoRequest.cancel(); pending.value = false; error.value = ''; section.value = 'settings'; filterOpen.value = false; infoOpen.value = false; route(true) }
+function showArtists(id: number | null = null) { rememberGalleryAnchor(); clearTimeout(searchTimer); adjacentPreload?.abort(); navigation.cancel(); railRequest.cancel(); infoRequest.cancel(); pending.value = false; error.value = ''; section.value = 'artists'; artistId.value = id; filterOpen.value = false; infoOpen.value = false; route(true) }
+function showSettings() { rememberGalleryAnchor(); clearTimeout(searchTimer); adjacentPreload?.abort(); navigation.cancel(); railRequest.cancel(); infoRequest.cancel(); pending.value = false; error.value = ''; section.value = 'settings'; filterOpen.value = false; infoOpen.value = false; route(true) }
 function openArtistGallery(id: number) {
+  rememberGalleryAnchor()
   detailOrigin.value = 'gallery'; originArtistId.value = null
   const params = new URLSearchParams({artist_ids: String(id), sort: sortChoice.value})
-  void initialize(params.toString(), '/', true)
+  void initialize(params.toString(), '/', true, false, true)
 }
 async function artistWorks(id: number) {
+  rememberGalleryAnchor()
   detailOrigin.value = 'artists'; originArtistId.value = id
   const params = new URLSearchParams({artist_ids: String(id), sort: sortChoice.value})
-  await initialize(params.toString(), '/', true)
+  await initialize(params.toString(), '/', true, false, true)
 }
 async function artistWork(id: number, workId: number) {
   await artistWorks(id)
@@ -924,7 +969,11 @@ function backFromDetail() {
   if (detailOrigin.value === 'feed') { void enterFeed(); return }
   gallery()
 }
-function brandHome() { detailOrigin.value = 'gallery'; void initialize(homeScope.value, '/', true) }
+function brandHome() {
+  detailOrigin.value = 'gallery'
+  savedGalleryAnchors.delete(positionKey(homeScope.value))
+  void initialize(freshLibraryQuery(homeScope.value, true), '/', true)
+}
 function foreground() { void loadScopes(); queueFilterWarm(); resumeBookmarkPolling(); if (hiddenCatalogueUpdate) void checkForNewWorks(); if (section.value === 'library' && mode.value !== 'gallery') { const id = activePage.value?.work_id || currentWork.value?.id; if (id) refreshBookmark(id) } }
 function chooseTheme(theme: 'dark' | 'light', _event: MouseEvent) {
   document.body.dataset.theme = theme
@@ -932,7 +981,19 @@ function chooseTheme(theme: 'dark' | 'light', _event: MouseEvent) {
 }
 watch(() => browserRoute.fullPath, path => {
   if (path === internalRoute) { internalRoute = ''; return }
-  void initialize(browserRoute.fullPath.slice(browserRoute.path.length).replace(/^\?/, ''), browserRoute.path, false)
+  const popQuery = browserRoute.fullPath.slice(browserRoute.path.length).replace(/^\?/, '')
+  if (
+    browserRoute.path === '/' &&
+    ready.value &&
+    section.value === 'library' &&
+    mode.value !== 'gallery' &&
+    !cursorExpired.value &&
+    positionKey(popQuery) === positionKey(scope.value)
+  ) {
+    gallery(false)
+    return
+  }
+  void initialize(popQuery, browserRoute.path, false, false, browserRoute.path === '/')
 })
 watch([scope, section], () => {
   cancelBookmarkRefresh()
@@ -1038,7 +1099,6 @@ async function checkForNewWorks(reveal = false) {
   }
 }
 function archiveUpdated() {
-  lastGallerySnapshot = null
   recentRatings.value.clear()
   invalidateFilterCatalogue()
   invalidateWorkCache()
@@ -1076,7 +1136,7 @@ function updated() { queueCatalogueUpdate() }
             <div v-if="filterSummary !== '全部画师 · 全部类型'" class="active-filters"><span>{{ filterSummary }}</span><button class="text-link" @click="editFilter()">调整</button></div>
             <div v-if="error" class="notice error" role="alert">{{ error }} <button @click="retryNavigation">{{ cursorExpired ? '重新定位后继续' : '重试' }}</button></div>
             <div v-if="pending" class="gallery-navigation-status" role="status">{{ navigationPhase }} <button @click="cancelNavigation">取消</button></div>
-            <GalleryView v-if="ready" ref="galleryView" :query="scope" :start-index="galleryAnchor" :reset-key="galleryReset" :page-size="pageSize" :continuous="continuous" :initial-batch="gallerySeed" :exact-total="totalExact ? total : undefined" @seed-consumed="gallerySeed = null" @open="openFromGallery" @artist="showArtists" @message="message($event, true)" @anchor="galleryFocused" @total="galleryTotal" @recovered="recoveredGallery" @page="galleryAnchor = $event * pageSize; route(false)" /><div v-else class="empty">{{ error ? '图库尚未载入，请重试' : '正在打开本地图库…' }}</div>
+            <GalleryView v-if="ready" ref="galleryView" :query="scope" :start-index="galleryAnchor" :reset-key="galleryReset" :page-size="pageSize" :continuous="continuous" :initial-batch="gallerySeed" :exact-total="totalExact ? total : undefined" @seed-consumed="gallerySeed = null" @open="openFromGallery" @artist="showArtists" @message="message($event, true)" @anchor="galleryFocused" @total="galleryTotal" @recovered="recoveredGallery" @page="galleryPage" /><div v-else class="empty">{{ error ? '图库尚未载入，请重试' : '正在打开本地图库…' }}</div>
           </main></div>
       </template>
       <template v-else><main class="reader-layout" :class="{'stream-layout': mode === 'feed'}" :inert="mobileMenuOpen ? true : undefined">

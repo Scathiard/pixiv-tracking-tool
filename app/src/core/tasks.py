@@ -723,14 +723,17 @@ class TaskQueue:
                 round_record = session.get(TaskRound, operation.round_id) if operation.round_id else None
                 self._set_operation_state(operation, "planning" if operation.result.get("planning_complete") is False else "ready" if round_record and round_record.frozen_at else "planning")
                 operation.detail = "上次运行中断，正在核对并继续"
+            recovered_at = utcnow()
             for operation in session.scalars(select(Operation).where(Operation.kind == "reconcile", Operation.state.in_(ACTIVE))):
                 for item in session.scalars(select(OperationItem).where(
                         OperationItem.operation_id == operation.id,
                         OperationItem.kind == "reconcile_snapshot",
                         OperationItem.state == "pending",
                         or_(OperationItem.attempts > 0, OperationItem.not_before.is_not(None)))):
+                    had_active_cooldown = item.attempts == 0 and item.not_before is not None and item.not_before > recovered_at
                     item.attempts = 0
-                    item.not_before = None
+                    if not had_active_cooldown:
+                        item.not_before = None
                 for item in session.scalars(select(OperationItem).where(
                         OperationItem.operation_id == operation.id,
                         or_(and_(OperationItem.kind == "reconcile_snapshot", OperationItem.state == "failed"),

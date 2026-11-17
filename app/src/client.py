@@ -437,6 +437,16 @@ class PixivClient:
         """The service owns the bounded retry count and interruptible delay."""
         return self.write_bookmark(illust_id, desired, account_id, _retry=True)
 
+    @classmethod
+    def _raise_if_explicit_bookmark_retry_cooldown(cls):
+        now = time.monotonic()
+        if now < cls._explicit_api_cooldown_until:
+            error = PixivRequestError(None, "Pixiv 要求稍后重试收藏", retryable=True,
+                retry_after=cls._explicit_api_cooldown_until - now, failure_code="api_rate_limit")
+            error.request_sent = False
+            raise error
+        return now
+
     def _bookmark_write_throttle(self, retrying):
         if not retrying:
             try:
@@ -449,17 +459,17 @@ class PixivClient:
         # ordinary API callers retain their existing global admission policy.
         cls = type(self)
         with _remote_lock(cls._lock, reason="bookmark_write_retry"):
-            now = time.monotonic()
-            if now < cls._explicit_api_cooldown_until:
-                error = PixivRequestError(None, "Pixiv 要求稍后重试收藏", retryable=True,
-                    retry_after=cls._explicit_api_cooldown_until - now, failure_code="api_rate_limit")
-                error.request_sent = False
-                raise error
+            now = cls._raise_if_explicit_bookmark_retry_cooldown()
             delay = max(0, cls._last_request + _MIN_INTERVAL - now)
             cls._last_request = max(now, cls._last_request + _MIN_INTERVAL)
-        if delay and self._stopping.wait(delay):
-            raise ShutdownRequested()
-        self._checkpoint()
+        if delay:
+            if self._stopping.wait(delay):
+                raise ShutdownRequested()
+            self._checkpoint()
+            with _remote_lock(cls._lock, reason="bookmark_write_retry_recheck"):
+                cls._raise_if_explicit_bookmark_retry_cooldown()
+        else:
+            self._checkpoint()
 
     def read_bookmark_bound(self, illust_id, account_id):
         """One throttled read using the captured account's token."""
@@ -506,16 +516,30 @@ class PixivClient:
         value = illust.get("is_bookmarked") if isinstance(illust, dict) else None
         return value if type(value) is bool else None
 
+    @classmethod
+    def _raise_if_bookmark_cooldown(cls, context=None):
+        now = time.monotonic()
+        if now < cls._bookmark_cooldown_until:
+            _remote_event("remote.admission_deferred", context, reason="bookmark_cooldown",
+                wait_seconds=max(0, cls._bookmark_cooldown_until - now))
+            error = PixivRequestError(None, "Pixiv 收藏请求受限，请稍后手动核对",
+                retry_after=max(0, int(cls._bookmark_cooldown_until - now + 0.999)),
+                retryable=True, failure_code="api_rate_limit")
+            error.request_sent = False
+            raise error
+        return now
+
     def _bookmark_throttle(self):
         context = getattr(self._task_context, "context", None)
         with _remote_lock(type(self)._lock, context, reason="bookmark_admission"):
-            if time.monotonic() < type(self)._bookmark_cooldown_until:
-                _remote_event("remote.admission_deferred", context, reason="bookmark_cooldown",
-                    wait_seconds=max(0, type(self)._bookmark_cooldown_until - time.monotonic()))
-                raise PixivRequestError(None, "Pixiv 收藏请求受限，请稍后手动核对",
-                    retry_after=max(0, int(type(self)._bookmark_cooldown_until - time.monotonic() + 0.999)),
-                    retryable=True, failure_code="api_rate_limit")
-        self._task_throttle()
+            type(self)._raise_if_bookmark_cooldown(context)
+        try:
+            self._task_throttle()
+        except PixivRequestError as exc:
+            exc.request_sent = False
+            raise
+        with _remote_lock(type(self)._lock, context, reason="bookmark_admission_recheck"):
+            type(self)._raise_if_bookmark_cooldown(context)
 
     @classmethod
     def _note_bookmark_limit(cls, response):
@@ -565,16 +589,34 @@ class PixivClient:
                           {"illust_id": illust_id}, retry_token=False)
 
     @classmethod
+    def _raise_if_api_cooldown(cls):
+        now = time.monotonic()
+        if now < cls._api_cooldown_until:
+            _remote_event("remote.admission_deferred", reason="api_cooldown",
+                wait_seconds=max(0, cls._api_cooldown_until - now))
+            error = PixivRequestError(None, "Pixiv 请求受限，请稍后重试",
+                retry_after=max(0, int(cls._api_cooldown_until - now + 0.999)),
+                retryable=True, failure_code="api_rate_limit")
+            error.request_sent = False
+            raise error
+        return now
+
+    @classmethod
+    def _defer_if_api_cooldown(cls, context):
+        now = time.monotonic()
+        cooldown_wait = cls._api_cooldown_until - now
+        if cooldown_wait > 0:
+            _remote_event("remote.admission_deferred", context,
+                reason="api_cooldown", wait_seconds=cooldown_wait,
+                cooldown_seconds=cooldown_wait, interval_seconds=0.0)
+            raise RequestDeferred(cooldown_wait, "等待远端冷却或请求间隔")
+        return now
+
+    @classmethod
     def _throttle(cls):
         """线程安全的请求节流——确保两次请求至少间隔 _MIN_INTERVAL 秒。"""
         with _remote_lock(cls._lock, reason="ordinary_admission"):
-            now = time.monotonic()
-            if now < cls._api_cooldown_until:
-                _remote_event("remote.admission_deferred", reason="api_cooldown",
-                    wait_seconds=max(0, cls._api_cooldown_until - now))
-                raise PixivRequestError(None, "Pixiv 请求受限，请稍后重试",
-                    retry_after=max(0, int(cls._api_cooldown_until - now + 0.999)),
-                    retryable=True, failure_code="api_rate_limit")
+            now = cls._raise_if_api_cooldown()
             wait = cls._last_request + _MIN_INTERVAL - now
             # Reserve a slot atomically; the ordinary caller waits outside the
             # shared lock, so cooldown observations and other lanes can proceed.
@@ -582,6 +624,8 @@ class PixivClient:
         if wait > 0:
             with _remote_span("remote.interval_wait", expected_delay_seconds=wait):
                 time.sleep(wait)
+            with _remote_lock(cls._lock, reason="ordinary_admission_recheck"):
+                cls._raise_if_api_cooldown()
 
     def _task_throttle(self):
         if getattr(self._task_context, "context", None) is None:
@@ -589,21 +633,19 @@ class PixivClient:
         cls = type(self)
         context = getattr(self._task_context, "context", None)
         with _remote_lock(cls._lock, context, reason="task_admission"):
-            now = time.monotonic()
-            cooldown_wait = cls._api_cooldown_until - now
-            if cooldown_wait > 0:
-                _remote_event("remote.admission_deferred", context,
-                    reason="api_cooldown", wait_seconds=cooldown_wait,
-                    cooldown_seconds=cooldown_wait, interval_seconds=0.0)
-                raise RequestDeferred(cooldown_wait, "等待远端冷却或请求间隔")
+            now = cls._defer_if_api_cooldown(context)
             wait = cls._last_request + _MIN_INTERVAL - now
             cls._last_request = max(now, cls._last_request + _MIN_INTERVAL)
-            _remote_event("remote.admission_granted", context, reason="task_admission")
+            if wait <= 0:
+                _remote_event("remote.admission_granted", context, reason="task_admission")
         if wait > 0:
             with _remote_span("remote.interval_wait", context, expected_delay_seconds=wait):
                 if self._stopping.wait(wait):
                     raise ShutdownRequested()
             self._checkpoint()
+            with _remote_lock(cls._lock, context, reason="task_admission_recheck"):
+                cls._defer_if_api_cooldown(context)
+                _remote_event("remote.admission_granted", context, reason="task_admission")
 
     def search_artist(self, keyword):
         """搜索画师。"""

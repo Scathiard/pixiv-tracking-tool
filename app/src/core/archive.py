@@ -169,7 +169,7 @@ class ArchiveHandler:
         except (Exception, TaskRemoteRetry) as exc:
             inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
             if isinstance(inner, LocalReadError):
-                raise
+                raise inner from exc
             # A valid source can disagree with the retained local page count.
             # Keep that positive fact without replacing any archived pages.
             if (isinstance(inner, WorkMetadataConflict) and isinstance(data, dict)
@@ -537,7 +537,7 @@ class ArchiveHandler:
                                     except (Exception, TaskRemoteRetry) as exc:
                                         inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                                         if isinstance(inner, LocalReadError):
-                                            raise
+                                            raise inner from exc
                                         metadata_error = safe_failure(inner)
                             observation = sources.get(str(data["illust_id"]), {})
                             work_id = self._save_remote_work(artist_id, data, context=context, metadata=metadata, metadata_error=metadata_error,
@@ -559,7 +559,7 @@ class ArchiveHandler:
                 except (Exception, TaskRemoteRetry) as exc:
                     inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                     if isinstance(inner, LocalReadError):
-                        raise
+                        raise inner from exc
                     if not specs and (isinstance(exc, TaskRemoteRetry) or safe_failure(inner).get("retryable")):
                         raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
                     specs.append(ItemSpec(f"artist-error-{artist_id}", "error", safe_failure(inner), "checking", "artists"))
@@ -579,7 +579,7 @@ class ArchiveHandler:
             except (Exception, TaskRemoteRetry) as exc:
                 inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                 if isinstance(inner, LocalReadError):
-                    raise
+                    raise inner from exc
                 if not specs and (isinstance(exc, TaskRemoteRetry) or safe_failure(inner).get("retryable")):
                     raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
                 specs.append(ItemSpec(f"work-error-{work_id}", "error", {**safe_failure(inner), "work_id": work_id}, "checking", "works"))
@@ -810,7 +810,7 @@ class ArchiveHandler:
                 except (Exception, TaskRemoteRetry) as exc:
                     exc = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                     if isinstance(exc, LocalReadError):
-                        raise
+                        raise exc
                     # Animation subresource failure does not establish a work fact.
                     # Check detail once for terminal metadata absence; temporary
                     # network/auth/rate limits retain their own failure cause.
@@ -822,7 +822,7 @@ class ArchiveHandler:
                         except (Exception, TaskRemoteRetry) as detail_exc:
                             detail_exc = detail_exc.error if isinstance(detail_exc, TaskRemoteRetry) else detail_exc
                             if isinstance(detail_exc, LocalReadError):
-                                raise
+                                raise detail_exc
                             exc = detail_exc
                     remote_failure = safe_failure(exc)
                     with self.database.write() as session:

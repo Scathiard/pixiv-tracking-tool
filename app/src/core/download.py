@@ -62,18 +62,35 @@ class AssetDownloader:
             raise DownloadFailure("invalid_source", "下载地址不属于允许的图片来源")
 
     @classmethod
+    def _raise_if_cooldown(cls):
+        now = time.monotonic()
+        if now < cls._cooldown_until:
+            error = DownloadFailure("rate_limit", "图片来源请求受限，请稍后重试",
+                retry_after=max(0, int(cls._cooldown_until - now + 0.999)),
+                retryable=True, failure_code="image_rate_limit")
+            error.request_sent = False
+            raise error
+        return now
+
+    @classmethod
+    def _defer_if_cooldown(cls):
+        now = time.monotonic()
+        cooldown_wait = cls._cooldown_until - now
+        if cooldown_wait > 0:
+            raise RequestDeferred(cooldown_wait, "等待图片来源冷却或请求间隔")
+        return now
+
+    @classmethod
     def _before_request(cls):
         """Image-host timing is independent of the API and shared by downloaders."""
         with cls._lock:
-            now = time.monotonic()
-            if now < cls._cooldown_until:
-                raise DownloadFailure("rate_limit", "图片来源请求受限，请稍后重试",
-                    retry_after=max(0, int(cls._cooldown_until - now + 0.999)),
-                    retryable=True, failure_code="image_rate_limit")
+            now = cls._raise_if_cooldown()
             wait = cls._last_request + 1.0 - now
             cls._last_request = max(now, cls._last_request + 1.0)
         if wait > 0:
             time.sleep(wait)
+            with cls._lock:
+                cls._raise_if_cooldown()
 
     def _admit_request(self):
         context = getattr(self._task_context, "context", None)
@@ -81,16 +98,15 @@ class AssetDownloader:
             return self._before_request()
         cls = type(self)
         with cls._lock:
-            now = time.monotonic()
-            cooldown_wait = cls._cooldown_until - now
-            if cooldown_wait > 0:
-                raise RequestDeferred(cooldown_wait, "等待图片来源冷却或请求间隔")
+            now = cls._defer_if_cooldown()
             wait = cls._last_request + 1.0 - now
             cls._last_request = max(now, cls._last_request + 1.0)
         if wait > 0:
             context.checkpoint()
             time.sleep(wait)
             context.checkpoint()
+            with cls._lock:
+                cls._defer_if_cooldown()
 
     @classmethod
     def _note_limit(cls, response):

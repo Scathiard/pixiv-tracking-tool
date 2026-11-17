@@ -168,7 +168,7 @@ def compact_bloated_task_history(
     *,
     keep_finished: int = 24,
     item_threshold: int = 5000,
-    vacuum: bool = True,
+    vacuum: bool = False,
     progress=None,
 ) -> dict | None:
     """Fast O(1)-table-truncate compaction for bloated historical operation_items on startup."""

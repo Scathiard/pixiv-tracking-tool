@@ -110,12 +110,17 @@ export function completionStatus(op: Operation): string {
 
 export function knownStages(op: Operation): string {
   if (incrementalCheck(op)) return ''
-  return Object.entries(op.result.step_progress || {}).filter(([key]) => key !== `${op.phase.name}:${op.phase.unit}`)
-    .slice(0, 3).map(([key, progress]) => {
-      const [phase, unit] = key.split(':')
-      const label = phase === 'checking' && unit === 'pages' ? '列表页' : unit === 'artists' ? '画师' : phases[phase!] || phase
-      return `${label} ${progress.done}/${progress.total}`
-    }).join(' · ')
+  const currentKey = `${op.phase.name}:${op.phase.unit}`
+  const entries = Object.entries(op.result.step_progress || {}).filter(([key]) => key !== currentKey)
+  const sorted = [
+    ...entries.filter(([, p]) => p.total === null || p.done < p.total),
+    ...entries.filter(([, p]) => p.total !== null && p.done >= p.total),
+  ]
+  return sorted.slice(0, 3).map(([key, progress]) => {
+    const [phase, unit] = key.split(':')
+    const label = phase === 'checking' && unit === 'pages' ? '列表页' : unit === 'artists' ? '画师' : phases[phase!] || phase
+    return `${label} ${progress.done}/${progress.total}`
+  }).join(' · ')
 }
 
 export function waitingDetail(op: Operation): string {

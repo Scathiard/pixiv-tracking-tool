@@ -127,15 +127,32 @@ async function fetchRange(offset: number, limit: number, anchor: number, backgro
     costNotice.value = data.performance === 'on_demand_scan' ? '当前筛选或排序按需查询；精确数量与数字跳页可能需要遍历此范围。' : useCursor ? '' : '数字跳页按需定位，会读取目标页之前的作品。'
     if (!ticket.current() || isOlderCatalogue(data.catalogue_revision, catalogueRevision)) { discardedSignal(ticket.signal, 'other'); return }
     catalogueRevision = data.catalogue_revision ?? catalogueRevision
+    if (!prepared && !background && offset > 0 && !data.items.length && data.total > 0) {
+      const lastOffset = props.continuous
+        ? Math.floor(Math.max(0, data.total - 1 - columns.value * 12) / columns.value) * columns.value
+        : Math.max(0, Math.floor((data.total - 1) / props.pageSize) * props.pageSize)
+      if (lastOffset < offset) {
+        await fetchRange(lastOffset, limit, Math.max(lastOffset, Math.min(anchor, data.total - 1)), false, quiet)
+        return
+      }
+    }
+    const targetAnchor = data.items.length
+      ? Math.max(offset, Math.min(anchor, offset + data.items.length - 1))
+      : offset
     if (!background) {
       // A fresh scroller ends native touch inertia; retain loaded cards until this request succeeds.
-      restoration.cancel(); restoring = false; restoreIndex = anchor
+      restoration.cancel(); restoring = false; restoreIndex = targetAnchor
       viewportRevision.value++
     }
     start.value = offset; total.value = data.total; works.value = data.items; emit('total', data.total, totalExact.value)
     if (!background && !props.continuous) page.value = Math.floor(offset / props.pageSize)
     observeCatalogueData(data.catalogue_revision)
-    if (!background) { restoreIndex = anchor; await restore(anchor, 0, true, ticket.current); if (!ticket.current()) return; if (!props.continuous) emit('page', page.value) }
+    if (!background) {
+      restoreIndex = targetAnchor
+      if (targetAnchor !== anchor && works.value[targetAnchor - offset]) emit('anchor', targetAnchor, works.value[targetAnchor - offset]!.id)
+      await restore(targetAnchor, 0, true, ticket.current); if (!ticket.current()) return
+      if (!props.continuous) emit('page', page.value)
+    }
     await nextTick()
   } catch (failure) {
     if (ticket.current()) {

@@ -898,7 +898,8 @@ def _cached_task_winners(session, connection, selected, history_ids):
     pending = [work_id for work_id in selected if work_id in history_ids and work_id not in active]
     if not pending:
         return active
-    key = id(session.bind)
+    bind_engine = getattr(session.bind, 'engine', session.bind)
+    key = id(bind_engine)
     with _HISTORY_WINNER_LOCK:
         if _HISTORY_WINNER_KEY != key:
             _HISTORY_WINNER_KEY = key
@@ -931,7 +932,8 @@ def read_work_states(session, works):
     work_types = {work.id: getattr(work, 'type', None) for work in works}
     ids = sorted(work_types)
     use_cache = 'read_projection_generation' in session.info
-    db_key = (id(session.bind), str(getattr(session.bind, 'url', '')))
+    bind_engine = getattr(session.bind, 'engine', session.bind)
+    db_key = (id(bind_engine), str(getattr(bind_engine, 'url', getattr(session.bind, 'url', ''))))
     result = {}
     idle = SimpleNamespace(item_state=None, operation_state=None, operation_id=None, reason=None, concern=None)
     for start in range(0, len(ids), 240):

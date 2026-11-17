@@ -127,12 +127,20 @@ def plan_batch(handler, parameters, context, cursor):
     for work_id in ids[:WORK_BATCH]:
         context.checkpoint()
         if handler.kind == "reconcile":
-            if handler.profiles and "work_ids" in parameters:
-                with handler.database.read() as session:
-                    artist_id = session.scalar(select(Work.artist_id).where(Work.id == work_id))
-                if artist_id is not None:
-                    specs.append(ItemSpec(f"profile-{artist_id}", "metadata_artist", {"artist_id": artist_id}, "checking", "artists"))
-            specs.extend(handler.plan({**parameters, "work_ids": [work_id], "started_work_ids": [work_id], "started_artist_ids": []}, _ScopedContext(context)))
+            try:
+                work_specs = []
+                if handler.profiles and "work_ids" in parameters:
+                    with handler.database.read() as session:
+                        artist_id = session.scalar(select(Work.artist_id).where(Work.id == work_id))
+                    if artist_id is not None:
+                        work_specs.append(ItemSpec(f"profile-{artist_id}", "metadata_artist", {"artist_id": artist_id}, "checking", "artists"))
+                work_specs.extend(handler.plan({**parameters, "work_ids": [work_id], "started_work_ids": [work_id], "started_artist_ids": []}, _ScopedContext(context)))
+                specs.extend(work_specs)
+            except LocalReadError:
+                if not specs:
+                    raise
+                batch_interrupted = True
+                break
         elif handler.kind == "metadata":
             specs.append(ItemSpec(f"metadata-work-{work_id}", "metadata_work", {"work_id": work_id}, "captions", "works"))
         else:
@@ -140,7 +148,12 @@ def plan_batch(handler, parameters, context, cursor):
                 specs.extend(handler._plan_work(work_id, parameters, context))
             except (Exception, TaskRemoteRetry) as exc:
                 inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
-                if isinstance(inner, LocalReadError) or safe_failure(inner).get("retryable"):
+                if isinstance(inner, LocalReadError):
+                    if not specs:
+                        raise inner from exc
+                    batch_interrupted = True
+                    break
+                if safe_failure(inner).get("retryable"):
                     if not specs:
                         raise TaskRemoteRetry(inner) from (exc if isinstance(exc, TaskRemoteRetry) else inner)
                     batch_interrupted = True
