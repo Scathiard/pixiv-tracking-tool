@@ -760,5 +760,6 @@ class TaskSchedulerMixin:
                         return True
                 if len(idle_lanes) == 3:
                     return False
+            return False
         finally:
             self._run_lock.release()

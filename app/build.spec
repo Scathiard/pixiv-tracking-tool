@@ -1,11 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 import os
-from PyInstaller.utils.hooks import collect_submodules
 
 version_namespace = {}
 exec(Path('src/version.py').read_text(encoding='utf-8'), version_namespace)
-EXE_NAME = version_namespace['EXE_NAME']
+EXE_NAME = os.environ.get('PIXIV_EXE_NAME') or version_namespace['EXE_NAME']
 
 a = Analysis(
     ['run.py'],
@@ -16,7 +15,7 @@ a = Analysis(
         ('static', 'static'),
         (os.environ.get('PIXIV_FRONTEND_DIST', 'frontend/dist'), 'frontend/dist'),
     ],
-    hiddenimports=collect_submodules('gallery_dl') + [
+    hiddenimports=[
         'jinja2.ext',
         'PIL',
         'PIL.Image',
@@ -26,10 +25,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        'gallery_dl', 'tkinter', '_tkinter', 'tcl', 'tk',
+        'unittest', 'pydoc', 'doctest', 'pdb', 'pytest', '_pytest',
+        'numpy.testing', 'sqlalchemy.testing',
+    ],
     noarchive=False,
     optimize=0,
 )
+
+a.datas = [entry for entry in a.datas
+           if entry[0].replace('\\', '/').split('/')[0].lower() not in {'_tcl_data', '_tk_data'}]
 
 sqlite_dll = os.environ.get('PIXIV_SQLITE_DLL')
 if sqlite_dll:

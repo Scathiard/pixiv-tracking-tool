@@ -11,7 +11,6 @@ from pathlib import Path
 from datetime import datetime, timezone
 from requests.structures import CaseInsensitiveDict
 
-import gallery_dl.config as gdl_config
 
 from . import config as _cfg
 
@@ -482,6 +481,9 @@ def _extract_code(user_input):
 
 
 def configure_gallery_dl(refresh_token):
+    # Only the retired source-mode Tracker uses gallery-dl. The archive
+    # runtime authenticates directly and does not ship gallery-dl in its EXE.
+    import gallery_dl.config as gdl_config
     from .config import IMAGES_DIR
     project_root = Path(__file__).parent.parent
 
@@ -521,13 +523,11 @@ def auth():
     if _cancel_event.is_set():
         return
     if token:
-        configure_gallery_dl(token)
         return
 
     # 2. OAuth PKCE 流程
     token = _oauth_pkce()
     if token:
-        configure_gallery_dl(token)
         return
 
     raise RuntimeError("Pixiv 登录失败。请通过浏览器 OAuth 流程授权。")

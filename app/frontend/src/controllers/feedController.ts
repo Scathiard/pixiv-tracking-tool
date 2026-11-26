@@ -1,4 +1,4 @@
-import { api, ApiReadError, preparePageImage, url } from '../api.ts'
+import { api, ApiReadError, preparePageDisplay, url } from '../api.ts'
 import { CursorReading, type CursorPageBatch } from '../state/cursorReading.ts'
 import type { CursorNeighbors } from '../state/ordinaryReading.ts'
 import {
@@ -156,7 +156,7 @@ export function createFeedController(ctx: FeedControllerContext) {
           throw new Error('当前作品页已不在此阅读范围内，请返回后重试')
         }
         ctx.navigationPhase.value = '正在准备当前页原图，当前画面会保留…'
-        await preparePageImage(first, signal)
+        await preparePageDisplay(first, signal)
         return { batch, first }
       } catch (failure) {
         signal.throwIfAborted()
@@ -313,7 +313,7 @@ export function createFeedController(ctx: FeedControllerContext) {
         if (selected && (first?.work_id !== selected.work_id || first.page !== selected.page)) {
           throw new Error('当前作品页已不在此阅读范围内，请返回后重试')
         }
-        await preparePageImage(first, ticket.signal)
+        await preparePageDisplay(first, ticket.signal)
       }
       if (!first) throw new Error('当前范围已变化，请刷新图库')
       const found = { work_id: first.work_id, page: first.page, index: first.index, work_index: first.work_index }
@@ -394,7 +394,7 @@ export function createFeedController(ctx: FeedControllerContext) {
         if (!first || (page && (first.work_id !== page.work_id || first.page !== page.page))) {
           throw new Error('当前作品页已不在此阅读范围内，请返回后重试')
         }
-        await preparePageImage(first, ticket.signal)
+        await preparePageDisplay(first, ticket.signal)
         anchor = { work_id: first.work_id, work_index: first.work_index, index: first.index, page: first.page, offset }
       }
       if (!ticket.current()) return

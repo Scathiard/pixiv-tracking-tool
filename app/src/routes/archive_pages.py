@@ -16,6 +16,7 @@ from ..core.media import contained_path
 from ..core.models import Artist, Asset, TrackingPolicy, Work
 from ..core.tasks import safe_failure
 from ..query_state import safe_redirect_target
+from ..windows_folder_picker import choose_directory
 from .archive_api import LABELS, parse_filters
 
 TYPE_LABELS = {"illust": "插画", "manga": "漫画", "ugoira": "动图"}
@@ -298,15 +299,6 @@ def create_pages(get_runtime, templates, config, *, switch_root=None):
 
     @router.post("/settings/browse-path")
     def browse_path():
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        try:
-            root.withdraw()
-            root.attributes("-topmost", True)
-            path = filedialog.askdirectory(parent=root, initialdir=str(config.DATA_ROOT), title="选择数据存储目录")
-            return {"path": path}
-        finally:
-            root.destroy()
+        return {"path": choose_directory(config.DATA_ROOT)}
 
     return router

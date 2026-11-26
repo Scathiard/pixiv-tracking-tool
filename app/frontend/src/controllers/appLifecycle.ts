@@ -1,5 +1,5 @@
 import type { Router } from 'vue-router'
-import { api, preparePageImage, url } from '../api.ts'
+import { api, preparePageDisplay, url } from '../api.ts'
 import { LatestIntent } from '../interaction.ts'
 import { positionKey } from '../positions.ts'
 import { CursorReading } from '../state/cursorReading.ts'
@@ -300,7 +300,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
           ctx.ordinaryReading.readOpening(seed.query, id, new URLSearchParams(query).get('revision_id'), ticket.signal),
         ])
         ctx.navigationPhase.value = '正在准备图片，当前画面会保留…'
-        await preparePageImage(openingDetail.pages[0], ticket.signal)
+        await preparePageDisplay(openingDetail.pages[0], ticket.signal)
         openingAnchor = { work_id: id, work_index: 0, page: 0, index: 0, offset: 0 }
       } else if (path === '/flow' && batch.total) {
         if (ctx.readingOrder.value === 'random') {
@@ -313,7 +313,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
           : await visitPages(preparedVisit!, ctx.readingOrder.value, 0, 4, ticket.signal)
         const first = selectedBatch.items[0]
         if (!first) throw new Error('当前范围已变化，请刷新图库')
-        await preparePageImage(first, ticket.signal)
+        await preparePageDisplay(first, ticket.signal)
         openingAnchor = {
           work_id: first.work_id,
           work_index: first.work_index,

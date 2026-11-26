@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import platform
 import runpy
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -70,6 +69,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-root", type=Path, default=APP.parent / "release")
     parser.add_argument("--work-root", type=Path, default=APP.parent / ".devtools/test-runs")
+    parser.add_argument("--channel", choices=("test", "stable"), default="test",
+                        help="Release output channel: test (release/test/) or stable (release/stable/)")
+    parser.add_argument("--test-number", type=int, default=None,
+                        help="Optional test iteration number N for release/test/vX.Y.Z-test.N")
     parser.add_argument("--frontend-dist", type=Path, help="Use a checked external frontend dist with --skip-frontend")
     parser.add_argument("--skip-frontend", action="store_true", help="Use an already checked frontend build")
     parser.add_argument("--sqlite-dll", type=Path,
@@ -77,8 +80,16 @@ def main() -> None:
     args = parser.parse_args()
     identity = runpy.run_path(str(APP / "src/version.py"))
     public, build = identity["__version__"], identity["__build__"]
-    destination = args.output_root.resolve() / f"v{public}" / f"build-{build}"
-    work = args.work_root.resolve() / f"b{build}-package"
+    if args.channel == "stable":
+        destination = args.output_root.resolve() / "stable" / f"PixivTracker - v{public}"
+        exe_stem = f"PixivTracker_v{public}"
+        work_label = f"stable-v{public}"
+    else:
+        label = f"v{public}-test.{args.test_number}" if args.test_number is not None else f"v{public}-build-{build}"
+        destination = args.output_root.resolve() / "test" / label
+        exe_stem = f"PixivTracker_{label}"
+        work_label = label
+    work = args.work_root.resolve() / f"{work_label}-package"
     if destination.exists() or work.exists():
         parser.error("This build already has artifacts; choose a new internal build ID. Prior files are preserved.")
     if args.frontend_dist is not None and not args.skip_frontend:
@@ -96,22 +107,16 @@ def main() -> None:
     work.mkdir(parents=True, exist_ok=False)
     command = [sys.executable, "-m", "PyInstaller", "build.spec", "--distpath", str(destination), "--workpath", str(work)]
     with (work / "build.log").open("x", encoding="utf-8") as output:
-        build_env = dict(os.environ, PIXIV_FRONTEND_DIST=str(frontend_dist))
+        build_env = dict(os.environ, PIXIV_FRONTEND_DIST=str(frontend_dist), PIXIV_EXE_NAME=exe_stem)
         # Only an explicitly validated command-line override may replace SQLite.
         build_env.pop("PIXIV_SQLITE_DLL", None)
         if sqlite_dll is not None:
             build_env["PIXIV_SQLITE_DLL"] = str(sqlite_dll)
         subprocess.run(command, cwd=APP, stdout=output, stderr=subprocess.STDOUT, check=True, env=build_env)
-    executable = destination / (identity["EXE_NAME"] + ".exe")
+    executable = destination / f"{exe_stem}.exe"
     digest = hashlib.sha256(executable.read_bytes()).hexdigest()
-    helpers = {}
-    for name in ("start_release.ps1", "stop_release.ps1"):
-        target = destination / name
-        shutil.copy2(APP / name, target)
-        helpers[name] = hashlib.sha256(target.read_bytes()).hexdigest()
-    manifest = {"version": public, "build": build, "exe_file": executable.name,
+    manifest = {"version": public, "build": build, "channel": args.channel, "exe_file": executable.name,
                 "exe_size_bytes": executable.stat().st_size, "exe_sha256": digest,
-                "helper_sha256": helpers,
                 **source_identity(),
                 "frontend_dist": str(frontend_dist), "database_schema": SCHEMA_REVISION, "database_upgrade_required": False,
                 "database_compatible_from": SCHEMA_REVISION,
@@ -123,8 +128,7 @@ def main() -> None:
                                       "sqlite_source": str(sqlite_dll) if sqlite_dll is not None else "python"},
                 "published": False, "user_acceptance": False, "validation": "pending packaged validation"}
     (destination / "build-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    (destination / "SHA256SUMS.txt").write_text(f"{digest}  {executable.name}\n" +
-        "".join(f"{value}  {name}\n" for name, value in helpers.items()), encoding="utf-8")
+    (destination / "SHA256SUMS.txt").write_text(f"{digest}  {executable.name}\n", encoding="utf-8")
     print(str(executable))
     print(f"SHA-256 {digest}")
 

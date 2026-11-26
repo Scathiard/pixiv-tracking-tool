@@ -28,6 +28,9 @@ function local(clientX: number, clientY: number) {
   return {x: clientX - (box?.left || 0), y: clientY - (box?.top || 0)}
 }
 function imageTarget(target: EventTarget | null) { return target instanceof Element && target.tagName === 'IMG' }
+function imageError(event: Event) {
+  if (event.target instanceof Element && event.target.classList.contains('media-original')) reset()
+}
 function publish() {
   // Set these synchronously: the reader examines them in the same bubbling event.
   if (frame.value) {
@@ -200,9 +203,9 @@ onBeforeUnmount(() => { motionQuery?.removeEventListener('change', reducedMotion
     @dblclick.capture="doubleClick" @pointerdown="pointerDown" @pointermove="pointerMove"
     @pointerup="pointerEnd" @pointercancel="pointerEnd" @lostpointercapture="pointerEnd"
     @touchstart="touchStart" @touchmove="touchMove" @touchend="touchEnd" @touchcancel="touchEnd" @wheel="wheel" @keydown="keydown"
-    @error.capture="reset">
+    @error.capture="imageError">
     <div class="inline-zoom-content" :style="mediaStyle">
-      <MediaImage :src="page.src" :label="page.title" :state="page.state"
+      <MediaImage :src="page.src" :preview="page.preview" :label="page.title" :state="page.state"
         :width="page.width || undefined" :height="page.height || undefined" :recovery="page.recovery"
         :processing="page.processing" :archive="page.archive" :animation="page.type === 'ugoira'"
         @size="(width, height) => emit('size', width, height)" />

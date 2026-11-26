@@ -26,7 +26,7 @@ class TaskRecoveryMixin:
             OperationItem.operation_id == operation_id, OperationItem.state == states.c.state,
             OperationItem.lane.is_(None)).correlate(states).scalar_subquery()
         lane_position = select(func.max(OperationItem.position)).where(
-            OperationItem.operation_id == operation_id, OperationItem.state == states.c.state,
+            OperationItem.operation_id == operation_id, OperationItem.state == lanes.c.state,
             OperationItem.lane == lanes.c.lane).correlate(lanes).scalar_subquery()
         positions = union_all(
             select(null_position.label("position")).select_from(states).where(states.c.state.is_not(None)),

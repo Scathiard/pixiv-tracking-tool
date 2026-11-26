@@ -1,4 +1,4 @@
-import { api, ApiReadError, preparePageImage, url } from '../api.ts'
+import { api, ApiReadError, preparePageDisplay, preparePageImage, url } from '../api.ts'
 import { LatestIntent } from '../interaction.ts'
 import {
   ORDINARY_OPENING_PAGES,
@@ -238,7 +238,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
           : await ordinaryReading.readOpening(query, target.id, resolvedRevision, ticket.signal)
       const detail = { ...opening, bookmark: ctx.bookmarks.state(target.id) || opening.bookmark }
       ctx.navigationPhase.value = '正在准备图片，当前画面会保留…'
-      const displayReady = preparePageImage(detail.pages[0], ticket.signal)
+      const displayReady = preparePageDisplay(detail.pages[0], ticket.signal)
       adjacentPreload?.abort()
       await displayReady
       if (!ticket.current()) return

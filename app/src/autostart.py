@@ -12,7 +12,8 @@ _VALUE_NAME = "PixivTracker"
 
 
 def is_supported():
-    return sys.platform == "win32" and bool(getattr(sys, "frozen", False)) and "--offline" not in sys.argv
+    return (sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+            and "--offline" not in sys.argv and "--smoke-test" not in sys.argv)
 
 
 def _configured_path():

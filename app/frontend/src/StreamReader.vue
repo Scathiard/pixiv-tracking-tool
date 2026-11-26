@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {Anchor, PageData, PageLoader} from './types'
-import {preparePageImage} from './api'
+import {preparePageDisplay} from './api'
 import {LatestIntent} from './interaction'
 import {StreamWheelDrag, STREAM_WHEEL_QUIET, STREAM_WHEEL_DISTANCE, STREAM_PULL_DISTANCE, streamCanCommit, streamDragOffset, streamIdentity, sameStreamWork, type StreamInitialOpening, type StreamNeighborLoader, type StreamCandidate} from './state/streamReader'
 import StreamWorkPanel from './components/StreamWorkPanel.vue'
@@ -114,7 +114,7 @@ async function prepare(direction: number) {
     if (!candidate) { neighborStatus.value[direction] = {phase: '', error: '', absent: true}; return }
     neighborStatus.value[direction]!.phase = '正在准备相邻原图…'
     if (!candidate.target.src) throw new Error('相邻作品原图尚未就绪，当前画面已保留，请稍后重试')
-    await preparePageImage(candidate.target, controller.signal)
+    await preparePageDisplay(candidate.target, controller.signal)
     if (!owns()) return
     const target = candidate.target
     candidate.batch = {...candidate.batch, items: candidate.batch.items.filter(item => sameStreamWork(item, target))}
@@ -256,7 +256,7 @@ async function boot() {
       if (batch.total) throw new Error('目标作品已不在当前范围内，请重试')
       slots.value = []; activeKey.value = ''; booting.value = false; return
     }
-    await preparePageImage(target, request.signal)
+    await preparePageDisplay(target, request.signal)
     if (!request.current() || session !== props.sessionKey) return
     const candidate: StreamCandidate = {batch, target, loader: source, prepareNeighbor: props.prepareNeighbor || fallbackNeighbor(source),
       commit: props.commitSource || (() => {})}

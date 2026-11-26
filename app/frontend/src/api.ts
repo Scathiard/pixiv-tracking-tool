@@ -1,4 +1,5 @@
 import { SharedReads } from './interaction.ts'
+import { readerPreview, type ReaderImage } from './state/readerMedia.ts'
 import { diagnostics, diagnosticId, errorType, mediaObservation, observeSignal, requestObservation, type RequestObservation } from './diagnostics.ts'
 
 const reads = new SharedReads()
@@ -187,9 +188,14 @@ export function url(path: string, query: string, extra: Record<string, string | 
 const readyImages = new Map<string, HTMLImageElement>()
 const imageFlights = new Map<string, {controller: AbortController; promise: Promise<HTMLImageElement>; users: number}>()
 /** Readers and their adjacent prefetch prepare the final image, never a thumbnail. */
-export async function preparePageImage(page: {src: string | null; preview?: string | null} | undefined, signal: AbortSignal): Promise<void> {
+export async function preparePageImage(page: ReaderImage | undefined, signal: AbortSignal): Promise<void> {
   if (!page) { signal.throwIfAborted(); return }
   await prepareImage(page.src, signal)
+}
+/** Mount the reader so it can show its timed underlay while the original loads. */
+export async function preparePageDisplay(page: ReaderImage | undefined, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  if (!page || !readerPreview(page)) await preparePageImage(page, signal)
 }
 /** Share in-flight targets and retain at most eight ready adjacent images. */
 export function prepareImage(src: string | null, signal: AbortSignal): Promise<void> {

@@ -306,9 +306,11 @@ class GalleryQueryMixin:
             return self._artist_views(session, [artist])[0]
 
     def _artist_views(self, session, artists):
+        from ..artist_tracking import artist_issues
         from ..source_read_projection import artist_totals, recent_ids
         ids = [artist.id for artist in artists]
         availability = self._artist_availability(session, artists)
+        issues = artist_issues(session) if any(artist.policy and artist.policy.mode == "paused" for artist in artists) else {}
         totals = artist_totals(session.connection(), ids)
         # Each author is an indexed top-12 seek, including hidden works and
         # excluding suppressed works. Window functions would visit all N works.
@@ -340,12 +342,14 @@ class GalleryQueryMixin:
             "availability": availability.get(artist.id),
             "profile_refreshed_at": artist.profile_refreshed_at.isoformat() if artist.profile_refreshed_at else None,
             "mode": artist.policy.mode if artist.policy else "stopped",
+            "auto_pause_reason": issues.get(str(artist.id), {}).get("pause_reason") if artist.policy and artist.policy.mode == "paused" else None,
             "added_at": artist.added_at.isoformat() if artist.added_at else None,
             "last_checked_at": artist.last_checked_at.isoformat() if artist.last_checked_at else None,
             "work_count": totals.get(artist.id, {}).get("total", 0), "recent_works": recent[artist.id]}
             for artist in artists]
 
     def set_tracking(self, artist_id, mode):
+        from ..artist_tracking import clear_artist_issue
         if mode not in ("active", "paused", "stopped"):
             raise ValueError("无效的追踪状态")
         with self.database.write() as session:
@@ -356,6 +360,7 @@ class GalleryQueryMixin:
                 artist.policy = TrackingPolicy(mode=mode)
             else:
                 artist.policy.mode, artist.policy.updated_at = mode, _now()
+            clear_artist_issue(session, artist_id)
             session.info['catalogue_data_changed'] = True
 
     def set_preferences(self, work_id, *, hidden=None, rating=None):

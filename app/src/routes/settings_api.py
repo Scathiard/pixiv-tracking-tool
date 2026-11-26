@@ -210,7 +210,8 @@ def create_settings_router(get_runtime):
         try:
             if (stats_cache is not None and stats_cache[0] is current.database
                     and monotonic() - stats_cache[1] < 15
-                    and (not refresh or stats_cache[1] >= requested_at)):
+                    # Equal Windows clock ticks can belong to consecutive requests.
+                    and (not refresh or stats_cache[1] > requested_at)):
                 return stats_cache[2]
             value = {"stats": statistics(current),
                      "calculated_at": datetime.now(timezone.utc).isoformat()}

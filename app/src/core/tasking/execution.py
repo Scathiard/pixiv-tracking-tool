@@ -339,6 +339,11 @@ class TaskExecutionMixin:
             if operation.kind == "check" and (operation.source == "automatic" or bool((operation.parameters or {}).get("incremental"))):
                 from ..incremental_check import record_settlement
                 record_settlement(session, operation, stored, result)
+            if (result.state == "failed" and operation.kind in ("artist_source", "reconcile", "compare")
+                    and item.kind in ("artist_source", "metadata_artist")):
+                from ..artist_tracking import record_artist_round
+                record_artist_round(session, item.target["artist_id"], operation_id, unavailable=False,
+                                    failure_code=result.detail.get("failure_code"))
             if result.state == "failed" and (item.kind in ("discover_page", "bookmark_page") or
                     item.kind == "bookmark_artist" and "unconfirmed_works" not in result.detail):
                 operation.result = {**operation.result, "inventory_failed": True, "inventory_complete": False}

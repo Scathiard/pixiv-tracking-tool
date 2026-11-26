@@ -175,5 +175,5 @@ export function hasNewWorks(fresh: GalleryBatch, ceiling: number, total: number)
   return fresh.ceiling > ceiling && (fresh.total > total || !!fresh.items[0] && fresh.items[0].id > ceiling)
 }
 export interface Anchor {work_id: number; page: number; offset: number; index: number; work_index: number}
-export interface Artist {id: number; pixiv_id: string; name: string; mode: 'active' | 'paused' | 'stopped'; biography?: string | null; avatar?: string | null; profile_refreshed_at?: string | null; last_checked_at?: string | null; work_count?: number; recent_works?: WorkCard[]; availability?: AvailabilityState | null}
+export interface Artist {id: number; pixiv_id: string; name: string; mode: 'active' | 'paused' | 'stopped'; auto_pause_reason?: string | null; biography?: string | null; avatar?: string | null; profile_refreshed_at?: string | null; last_checked_at?: string | null; work_count?: number; recent_works?: WorkCard[]; availability?: AvailabilityState | null}
 export type PageLoader = (offset: number, limit: number, signal: AbortSignal) => Promise<PageBatch>

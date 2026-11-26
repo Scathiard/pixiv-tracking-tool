@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from .artist_tracking import clear_artist_issue, record_artist_round
 from .models import ApplicationState, ArchiveIntent, Artist, Operation, OperationItem, Work, utcnow
 from .tasks import ItemResult, ItemSpec, PlanBatch
 
@@ -111,6 +112,9 @@ def record_settlement(session, operation, item, result):
     progress["scan_complete"] = progress["artists_done"] == progress["artists_total"] and all(
         all(types.values()) for types in artists.values())
     operation.result = {**operation.result, "incremental_check": progress, "incremental_artist_outcomes": artists}
+    if result.state == "failed" and item.target["work_type"] == "illust" and item.target["offset"] == 0:
+        record_artist_round(session, item.target["artist_id"], operation.id, unavailable=False,
+                            failure_code=result.detail.get("failure_code"))
 
 
 def _eligible(data, boundary):
@@ -167,19 +171,18 @@ def execute_page(handler, item, context):
     target.setdefault("scan_started_at", utcnow().isoformat())
     target["boundary"] = boundary
     generation = _remote_generation(handler)
+    first_illustration_page = target["offset"] == 0 and target["work_type"] == "illust"
     try:
         page = _page(handler, remote_id, target["work_type"], target["offset"], context.operation_id)
     except Exception as exc:
-        if handler.source_status and (getattr(exc, "status", None) == 404 or getattr(exc, "failure_code", None) == "artist_unavailable"):
-            acct = handler.source_status.account_context()
-            handler.source_status.apply_failure("artist", target["artist_id"], exc, handler.source_status.begin("artist", target["artist_id"], acct), acct)
+        if first_illustration_page and handler.source_status and (
+                getattr(exc, "status", None) == 404 or getattr(exc, "failure_code", None) == "artist_unavailable"):
+            # A list failure alone does not establish that the homepage disappeared.
+            handler.source_status.fetch_artist(target["artist_id"], operation_id=context.operation_id)
         raise
     data_items = page["items"]
-    if not data_items and target["offset"] == 0 and target["work_type"] == "illust" and boundary.get("head_id", 0) > 0 and handler.source_status:
-        try:
-            handler.source_status.fetch_artist(target["artist_id"])
-        except Exception:
-            pass
+    if first_illustration_page and handler.source_status and not data_items:
+        handler.source_status.fetch_artist(target["artist_id"], operation_id=context.operation_id)
     context.checkpoint()
     identities = [str(data["illust_id"]) for data in data_items]
     # Consecutive repeated pages with advancing offsets indicate a bad remote
@@ -199,6 +202,8 @@ def execute_page(handler, item, context):
     target["head_id"] = max([target.get("head_id", boundary.get("head_id", 0)), *map(_number, identities)])
     specs = []
     with handler.database.write() as session:
+        if first_illustration_page and data_items:
+            clear_artist_issue(session, target["artist_id"])
         known = set(session.scalars(select(Work.pixiv_illust_id).where(Work.pixiv_illust_id.in_(identities))))
         suppressed = set(session.scalars(select(ArchiveIntent.pixiv_illust_id).where(
             ArchiveIntent.pixiv_illust_id.in_(identities), ArchiveIntent.mode == "suppressed")))

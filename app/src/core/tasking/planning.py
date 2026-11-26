@@ -141,6 +141,7 @@ def plan_batch(handler, parameters, context, cursor):
             Work.id <= cursor["ceiling"]).order_by(Work.id).limit(WORK_BATCH + 1)))
     specs = []
     batch_interrupted = False
+    stream_repair = handler.kind == "repair" and len(parameters.get("work_ids") or ()) > 1
     for work_id in ids[:WORK_BATCH]:
         context.checkpoint()
         if handler.kind == "reconcile":
@@ -162,7 +163,13 @@ def plan_batch(handler, parameters, context, cursor):
             specs.append(ItemSpec(f"metadata-work-{work_id}", "metadata_work", {"work_id": work_id}, "captions", "works"))
         else:
             try:
-                specs.extend(handler._plan_work(work_id, parameters, context))
+                work_specs = handler._plan_work(work_id, parameters, context)
+                if stream_repair and work_specs:
+                    # Explicit multi-work repair can download an admitted work
+                    # while the check lane plans the next one.
+                    with handler.database.write() as session:
+                        context.queue.materialize_in_transaction(session, context.operation_id, work_specs)
+                specs.extend(work_specs)
             except (Exception, TaskRemoteRetry) as exc:
                 inner = exc.error if isinstance(exc, TaskRemoteRetry) else exc
                 if isinstance(inner, LocalReadError):

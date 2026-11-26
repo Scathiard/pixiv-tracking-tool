@@ -4,6 +4,7 @@ from fastapi.responses import RedirectResponse, JSONResponse
 from ..web import get_tracker, templates
 from ..models import Session, TrackedArtist, Illustration
 from ..config import set_data_root, set_pagination, set_port
+from ..windows_folder_picker import choose_directory
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -159,26 +160,8 @@ async def update_port(port: int = Form(...)):
 
 
 @router.post("/browse-path")
-async def browse_path():
+def browse_path():
     """弹出原生文件夹选择对话框，返回所选路径。"""
-    import asyncio
-    import tkinter as tk
-    from tkinter import filedialog
     from .. import config as _cfg
 
-    result = {"path": None}
-
-    def _open_dialog():
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        path = filedialog.askdirectory(
-            parent=root,
-            initialdir=str(_cfg.DATA_ROOT),
-            title="选择数据存储目录",
-        )
-        root.destroy()
-        result["path"] = path
-
-    await asyncio.to_thread(_open_dialog)
-    return JSONResponse(result)
+    return JSONResponse({"path": choose_directory(_cfg.DATA_ROOT)})

@@ -408,6 +408,10 @@ class ArchiveDatabase:
                     if changed or session.info.get('media_access_invalidated'):
                         self._media_invalidation_generation += 1
                     if not session.info.get('had_dirty_projections'):
+                        # Direct changes to derived state have no source trigger
+                        # to supply per-work invalidation.
+                        from .projection_maintenance import invalidate_work_state_cache
+                        invalidate_work_state_cache()
                         self.reads.advance_generation()
                     elif (changed or session.info.get('catalogue_data_changed')) and not session.info.get('tag_counts_preserved'):
                         self.reads.advance_generation()

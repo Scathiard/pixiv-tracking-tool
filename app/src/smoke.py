@@ -350,6 +350,14 @@ def run_smoke_test() -> int:
     if not successor.acquire():
         raise RuntimeError("程序关闭后未释放实例所有权")
     successor.close()
+    tray_icon_loaded = False
+    if os.name == "nt":
+        from .tray import _create_icon
+        tray_icon = _create_icon()
+        tray_icon_loaded = tray_icon.icon.size == (64, 64) and tray_icon.menu is not None
+        tray_icon.icon.close()
+        if not tray_icon_loaded:
+            raise RuntimeError("打包程序无法构建 Windows 托盘图标与菜单")
     checks = asyncio.run(exercise())
     checks["application_instance_ownership_ready_and_release"] = 200
     checks["original_download_verified_and_thumbnail_published"] = 200
@@ -388,7 +396,8 @@ def run_smoke_test() -> int:
             raise RuntimeError("隔离浏览器服务未正常完成")
         checks["packaged_browser_service"] = 200
     report = {"status": "SMOKE_OK", "version": __version__, "build": __build__, "fixture": str(root), "checks": checks,
-              "real_account_used": False, "real_library_used": False, "reading_ui": reading_ui}
+              "real_account_used": False, "real_library_used": False, "reading_ui": reading_ui,
+              "tray_icon_loaded": tray_icon_loaded}
     destination = args.smoke_output or root / "smoke-result.json"
     with destination.open("x", encoding="utf-8") as output:
         json.dump(report, output, ensure_ascii=False, indent=2)

@@ -4,7 +4,7 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import { archiveNotice, isOlderCatalogue, needsPageRefresh, type Anchor, type PageData, type PageLoader } from './types'
 import { DirectionGesture, LatestIntent } from './interaction'
 import { discardedSignal } from './diagnostics'
-import { ApiReadError, preparePageImage } from './api'
+import { ApiReadError, preparePageDisplay, preparePageImage } from './api'
 import { observeCatalogueData } from './state/catalogue'
 import MediaImage from './MediaImage.vue'
 import InlineZoomMedia from './components/InlineZoomMedia.vue'
@@ -96,7 +96,7 @@ async function jump(index: number, offset = 0, showIntro = true) {
     if (!target && batch.total) throw new Error('目标图片页已不在当前范围内，请重试')
     if (target && pages.value.length) {
       phase.value = '正在准备图片，当前画面会保留…'
-      const displayReady = preparePageImage(target, request.signal)
+      const displayReady = preparePageDisplay(target, request.signal)
       adjacentPreload?.abort()
       await displayReady
     }
@@ -306,7 +306,7 @@ defineExpose({readAnchor, jump, stepPage, cancel, retry, scrollBy: (delta: numbe
           <div class="page-picture" :style="mode === 'reader' ? {aspectRatio: `${pages[row.index]!.width || 1000} / ${pages[row.index]!.height || 1350}`} : undefined">
             <InlineZoomMedia v-if="mode === 'reader'" :page="pages[row.index]!" :inactive="inactive"
               @size="(width, height) => dimensions(pages[row.index]!, width, height)" />
-            <MediaImage v-else :src="pages[row.index]!.src" :state="pages[row.index]!.state" :recovery="pages[row.index]!.recovery" :processing="pages[row.index]!.processing" :archive="pages[row.index]!.archive" :animation="pages[row.index]!.type === 'ugoira'" :label="`${pages[row.index]!.title} · 第 ${pages[row.index]!.page + 1} 页`"
+            <MediaImage v-else :src="pages[row.index]!.src" :preview="pages[row.index]!.preview" :state="pages[row.index]!.state" :recovery="pages[row.index]!.recovery" :processing="pages[row.index]!.processing" :archive="pages[row.index]!.archive" :animation="pages[row.index]!.type === 'ugoira'" :label="`${pages[row.index]!.title} · 第 ${pages[row.index]!.page + 1} 页`"
               :width="pages[row.index]!.width || 1000"
               :height="pages[row.index]!.height || 1350"
               :flow-taps="mode === 'feed'" @bookmark="bookmark(pages[row.index]!)"

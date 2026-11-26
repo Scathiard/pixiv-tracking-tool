@@ -7,6 +7,7 @@ import Icon from './Icon.vue'
 import BookmarkButton from './BookmarkButton.vue'
 import TagLabel from './TagLabel.vue'
 import StarRating from './StarRating.vue'
+import HandModeButton from './HandModeButton.vue'
 import RestrictionBadge from './RestrictionBadge.vue'
 
 const props = defineProps<{
@@ -147,6 +148,7 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
       <button class="stream-back" aria-label="返回图库" @click="emit('back')"><Icon name="left" /><span>图库</span></button>
       <small class="stream-counter">{{ counter }}</small>
       <select :value="order" aria-label="流式阅览顺序" @change="emit('order', ($event.target as HTMLSelectElement).value)"><option value="sequential">顺序</option><option value="random">随机</option></select>
+      <HandModeButton />
     </header>
     <div class="stream-canvas" :inert="opened || inactive ? true : undefined">
       <slot v-if="!ended" />
@@ -194,6 +196,9 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
 .stream-rating { position: absolute; top: 12px; left: 28px; z-index: 2; pointer-events: none; }
 .stream-finished { height: 100%; display: grid; place-content: center; text-align: center; gap: 16px; }
 .stream-dock { display: flex; gap: 12px; align-items: center; padding: 12px max(20px,calc((100% - 900px)/2)) calc(12px + var(--bottom-safe-inset)); background: var(--bg); min-width: 0; }
+.hand-left .stream-dock { flex-direction: row-reverse; }
+.hand-left .stream-caption-trigger { text-align: right; }
+.hand-left .stream-caption-trigger strong { justify-content: flex-end; }
 .stream-avatar { width: 42px; height: 42px; border: 0; border-radius: 50%; flex-shrink: 0; padding: 0; display: grid; place-items: center; background: var(--surface2); color: var(--muted); overflow: hidden; }
 .stream-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .stream-caption-trigger { touch-action: none; user-select: none; display: block; flex: 1; min-width: 0; padding: 2px 0; text-align: left; border: 0; background: transparent; box-shadow: none; color: var(--text); }

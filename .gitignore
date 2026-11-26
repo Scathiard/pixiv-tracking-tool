@@ -2,6 +2,8 @@
 /*
 !/.gitignore
 !/README.md
+!/readme.en.md
+!/CHANGELOG.md
 !/LICENSE
 !/app/
 
@@ -14,8 +16,6 @@
 !/app/requirements-lock.txt
 !/app/run.py
 !/app/start.bat
-!/app/start_release.ps1
-!/app/stop_release.ps1
 !/app/src/
 !/app/static/
 !/app/frontend/

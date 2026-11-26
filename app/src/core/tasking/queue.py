@@ -131,7 +131,8 @@ class TaskQueue(TaskSchedulerMixin, TaskExecutionMixin, TaskRecoveryMixin, TaskQ
                 self._publish_controls_after_commit(session, parents=(operation.id, parents))
             inherited_round = operation.round_id is None and parent.round_id is not None
             operation.round_id = operation.round_id or parent.round_id
-        self._publish_controls_after_commit(session)
+        if created or promoted or inherited_round:
+            self._publish_controls_after_commit(session)
         _task_event("task.submit", operation.id, kind=kind, source=source, created=created,
             promoted=promoted, state=operation.state, persistence="transaction",
             parent_ref=diagnostics.task_ref(parent_id) if diagnostics.enabled() and parent_id is not None else None)

@@ -5,12 +5,22 @@ from hashlib import sha256
 from fastapi.responses import FileResponse, Response
 from ..core import diagnostics
 
+_EXPLICIT_MEDIA_TYPES = {
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".zip": "application/zip",
+}
+
 
 def local_media_response(request, path):
     with diagnostics.span('media.response.stat') as observation:
         stat = path.stat()
         observation['file_bytes'] = stat.st_size
-    response = FileResponse(path, stat_result=stat)
+    media_type = _EXPLICIT_MEDIA_TYPES.get(path.suffix.lower())
+    response = FileResponse(path, stat_result=stat, media_type=media_type)
     version = f"{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}"
     etag = '"' + sha256(version.encode()).hexdigest() + '"'
     response.headers["etag"] = etag

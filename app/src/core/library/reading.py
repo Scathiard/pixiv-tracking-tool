@@ -361,6 +361,7 @@ class LibraryReadingMixin:
                         "availability": remote_availability(work, self.account_id),
                         **states[work.id],
                         "src": readable_page_url(media, animation=work.type == "ugoira"),
+                        "preview": self._page_preview(previews, work.id, page),
                         "width": media.width if media else None, "height": media.height if media else None,
                         "state": media.state if media else "missing"})
         self._refresh_bookmarks(items, works.values(), operations)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SettingTooltip from './SettingTooltip.vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, url } from '../api'
@@ -58,7 +59,7 @@ onBeforeUnmount(() => { stopped = true; request.cancel(); window.removeEventList
 </script>
 <template>
   <div class="settings-card settings-stack source-overview">
-    <div class="setting-top"><div><h3>主站已无法访问</h3><p>已有存档继续保留；清单显示本地是否完整及具体缺项。</p><p v-if="snapshot">{{ snapshot.counts.works.deleted + snapshot.counts.works.unavailable }} 件作品 · {{ snapshot.counts.artists.deleted + snapshot.counts.artists.unavailable }} 位画师</p></div><button v-if="summary" @click="emit('open')">查看清单</button></div>
+    <div class="setting-top"><div><h3>主站已无法访问<SettingTooltip label="主站已无法访问" text="查看作品与画师的来源状态，以及这些作品仍缺少的本地文件。" /></h3><p>已有存档继续保留；清单显示本地是否完整及具体缺项。</p><p v-if="snapshot">{{ snapshot.counts.works.deleted + snapshot.counts.works.unavailable }} 件作品 · {{ snapshot.counts.artists.deleted + snapshot.counts.artists.unavailable }} 位画师</p></div><button v-if="summary" @click="emit('open')">查看清单</button></div>
     <p v-if="error" class="error" role="alert">{{ error }}<template v-if="snapshot">；保留上次读取的清单。</template> <button :disabled="loading" @click="load">重试</button></p>
     <template v-if="!summary">
     <div class="source-overview-tabs" aria-label="来源类型"><button :aria-pressed="kind === 'works'" :class="{active: kind === 'works'}" @click="select('works', group)">作品</button><button :aria-pressed="kind === 'artists'" :class="{active: kind === 'artists'}" @click="select('artists', group)">画师</button></div>

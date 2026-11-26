@@ -13,6 +13,7 @@ from datetime import timezone
 from sqlalchemy import select
 
 from .catalogue_revision import bump_catalogue_revision
+from .artist_tracking import clear_artist_issue, record_artist_round
 from .models import ApplicationState, ArchiveIntent, Artist, OperationItem, Work, utcnow
 from .tasks import ItemResult, ItemSpec, safe_failure
 from ..request_policy import ShutdownRequested, TaskRemoteRetry
@@ -169,12 +170,19 @@ class SourceStatus:
                 result[identity] = version
         return result
 
-    def _apply(self, kind, local_id, version, account_id, *, state=None, reason=None, evidence=None):
+    def _apply(self, kind, local_id, version, account_id, *, state=None, reason=None, evidence=None,
+               operation_id=None, failure_code=None):
         if self.remote is not None and self.account_context() != account_id:
             return False
         with self.database.write() as session:
-            return self._apply_in_session(session, kind, local_id, version, account_id,
+            applied = self._apply_in_session(session, kind, local_id, version, account_id,
                 state=state, reason=reason, evidence=evidence)
+            if applied and kind == "artist":
+                if state == "available":
+                    clear_artist_issue(session, local_id)
+                elif state == "unavailable" and operation_id is not None:
+                    record_artist_round(session, local_id, operation_id, unavailable=True, failure_code=failure_code)
+            return applied
 
     def _apply_in_session(self, session, kind, local_id, version, account_id, *, state=None, reason=None, evidence=None):
         """The caller resolves remote identity before owning this transaction."""
@@ -208,9 +216,11 @@ class SourceStatus:
             raise SourceIdentityMismatch()
         return self._apply(kind, local_id, version, account_id, state="available")
 
-    def apply_failure(self, kind, local_id, exc, version, account_id=None):
+    def apply_failure(self, kind, local_id, exc, version, account_id=None, *, operation_id=None):
         state, reason = classify_failure(exc)
-        return self._apply(kind, local_id, version, account_id, state=state, reason=reason)
+        failure_code = getattr(exc, "failure_code", None) or ("http_404" if getattr(exc, "status", None) == 404 else None)
+        return self._apply(kind, local_id, version, account_id, state=state, reason=reason,
+                           operation_id=operation_id, failure_code=failure_code)
 
     def apply_deleted(self, kind, local_id, evidence, version, account_id=None):
         with self.database.read() as session:
@@ -226,7 +236,7 @@ class SourceStatus:
             _, _, _, value = self._record(session, kind, local_id)
             return availability_snapshot(value, account_id)
 
-    def fetch_artist(self, artist_id):
+    def fetch_artist(self, artist_id, *, operation_id=None):
         account = self.account_context()
         version = self.begin("artist", artist_id, account)
         with self.database.read() as session:
@@ -244,13 +254,13 @@ class SourceStatus:
             if isinstance(inner, LocalReadError):
                 raise
             if self.account_context() == account:
-                self.apply_failure("artist", artist_id, inner, version, account)
+                self.apply_failure("artist", artist_id, inner, version, account, operation_id=operation_id)
             raise
 
-    def check_artist(self, artist_id):
+    def check_artist(self, artist_id, *, operation_id=None):
         # A homepage check deliberately does not enumerate or download works,
         # refresh avatar files, or modify cached profile text.
-        data = self.fetch_artist(artist_id)
+        data = self.fetch_artist(artist_id, operation_id=operation_id)
         return {"applied": data is not None,
                 "availability": self.snapshot("artist", artist_id, self.account_context())}
 
@@ -272,7 +282,7 @@ class ArtistSourceHandler:
     def execute(self, item, context):
         context.checkpoint()
         try:
-            result = self.source_status.check_artist(item.target["artist_id"])
+            result = self.source_status.check_artist(item.target["artist_id"], operation_id=context.operation_id)
             return ItemResult("succeeded" if result["applied"] else "skipped", result)
         except ShutdownRequested:
             raise

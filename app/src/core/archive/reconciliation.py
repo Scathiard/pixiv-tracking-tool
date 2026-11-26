@@ -139,7 +139,7 @@ class ReconcileHandler(ArchiveHandler):
             if session.get(Artist, artist_id) is None:
                 return ItemResult("skipped", {"message": "画师记录不存在，此项不再执行"})
         try:
-            data = self.source_status.fetch_artist(artist_id)
+            data = self.source_status.fetch_artist(artist_id, operation_id=context.operation_id)
         except ShutdownRequested:
             raise
         except (Exception, TaskRemoteRetry) as exc:

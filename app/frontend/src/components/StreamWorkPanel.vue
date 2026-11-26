@@ -3,7 +3,7 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useVirtualizer} from '@tanstack/vue-virtual'
 import {isOlderCatalogue, needsPageRefresh, type Anchor, type PageBatch, type PageData, type PageLoader} from '../types'
 import {LatestIntent} from '../interaction'
-import {ApiReadError, preparePageImage} from '../api'
+import {ApiReadError, preparePageDisplay, preparePageImage} from '../api'
 import {observeCatalogueData} from '../state/catalogue'
 import {sameStreamWork, streamPageWindow} from '../state/streamReader'
 import InlineZoomMedia from './InlineZoomMedia.vue'
@@ -106,7 +106,7 @@ async function jump(index: number, offset = 0, initial = false) {
     if (!request.current() || isOlderCatalogue(batch.catalogue_revision, catalogueRevision)) return
     const target = batch.items.find(page => page.index === index)
     if (!target) throw new Error('目标作品已不在当前范围内，请重试')
-    await preparePageImage(target, request.signal)
+    await preparePageDisplay(target, request.signal)
     if (!request.current()) return
     await install(batch, {work_id: target.work_id, page: target.page, offset, index: target.index, work_index: target.work_index}, request.current, initial && props.tail)
     if (request.current()) emit('ready')

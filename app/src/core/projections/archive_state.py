@@ -497,7 +497,8 @@ def read_work_states(session, works):
     store.session_generation(session)
     work_types = {work.id: getattr(work, "type", None) for work in works}
     ids = sorted(work_types)
-    use_cache = "read_projection_generation" in session.info
+    observing = diagnostics.enabled()
+    use_cache = "read_projection_generation" in session.info and not observing
     bind_engine = getattr(session.bind, "engine", session.bind)
     db_key = (id(bind_engine), str(getattr(bind_engine, "url", getattr(session.bind, "url", ""))))
     result = {}
@@ -528,7 +529,6 @@ def read_work_states(session, works):
                     WHERE s.work_id IN ({placeholders})""",
                         tuple(missing),
                     )
-            observing = diagnostics.enabled()
             consumed, decode_seconds = 0, 0.0
             fetched_entries = {}
             with diagnostics.span("read.work_states.consume", selected_count=len(missing)) as observation:
