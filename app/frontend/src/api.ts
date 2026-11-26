@@ -3,7 +3,7 @@ import { readerPreview, type ReaderImage } from './state/readerMedia.ts'
 import { diagnostics, diagnosticId, errorType, mediaObservation, observeSignal, requestObservation, type RequestObservation } from './diagnostics.ts'
 
 const reads = new SharedReads()
-export interface ApiOptions extends RequestInit { readScope?: string }
+export interface ApiOptions extends RequestInit { readScope?: string; priority?: 'high' | 'low' | 'auto' }
 export class ApiReadError extends Error {
   readonly code: string
   constructor(message: string, code: string) { super(message); this.code = code; if (code === 'read_timeout') this.name = 'TimeoutError' }
@@ -18,7 +18,7 @@ export function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const headers = [...new Headers(options.headers).entries()].sort(([a], [b]) => a.localeCompare(b))
   const key = JSON.stringify([path, headers, options.credentials, options.mode, options.cache,
     options.redirect, options.integrity, options.referrer, options.referrerPolicy, options.keepalive, readScope])
-  return reads.read(key, (signal, observation) => request<T>(path, {...requestOptions, signal}, observation), options.signal, requestObservation(path))
+  return reads.read(key, (signal, observation) => request<T>(path, {...requestOptions, signal} as RequestInit, observation), options.signal, requestObservation(path))
 }
 
 async function request<T>(path: string, options: RequestInit, observation?: RequestObservation): Promise<T> {

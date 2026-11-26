@@ -8,6 +8,7 @@ import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SettingTooltip from '../components/SettingTooltip.vue'
 import { readerHand } from '../state/handMode'
+import { DEFAULT_UNDERLAY_DELAY_MS, MAX_UNDERLAY_DELAY_MS, underlayDelayPreference } from '../state/readerMedia'
 defineProps<{galleryMode: string}>()
 interface Settings {
   autostart?: {supported: boolean; enabled: boolean; executable: string; reason: string}
@@ -27,10 +28,22 @@ function openSources(open: boolean) { sourcesOpen.value = open; void nextTick(()
 const {value: handMode, set: setHandMode} = readerHand
 const theme = ref<'dark' | 'light'>('dark')
 const tagOrder = ref(tagOrderPreference.get())
+const underlayDelay = ref(String(underlayDelayPreference.get()))
 function changeTagOrder(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   if (!tagOrderPreference.set(value)) emit('message', '标签排序已切换；浏览器未允许保存，刷新后可能恢复默认。', true)
   tagOrder.value = tagOrderPreference.get()
+}
+function saveUnderlayDelay() {
+  const trimmed = underlayDelay.value.trim()
+  const raw = trimmed === '' ? NaN : Number(trimmed)
+  if (!Number.isInteger(raw) || raw < 0 || raw > MAX_UNDERLAY_DELAY_MS) {
+    emit('message', `请输入 0 到 ${MAX_UNDERLAY_DELAY_MS} 之间的整数毫秒（默认 ${DEFAULT_UNDERLAY_DELAY_MS}）`, true)
+    return
+  }
+  const saved = underlayDelayPreference.set(raw)
+  underlayDelay.value = String(underlayDelayPreference.get())
+  emit('message', saved ? `缩略图垫底延迟已设为 ${underlayDelay.value} ms` : '延迟已生效；浏览器未允许保存，刷新后将恢复默认。', !saved)
 }
 interface AuthStatus {logged_in: boolean; login_url: string | null; login_error: string | null}
 interface Logs {lines: string[]; truncated: boolean; details_complete: boolean; next_cursor: string | null}
@@ -192,13 +205,24 @@ onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads
       <div class="settings-card"><div><h3>外观<SettingTooltip label="外观" text="深色和浅色只改变当前浏览器的显示。" /></h3><p>选择适合当前环境的阅读配色。</p></div><div class="theme-choices"><button :class="{active: theme === 'dark'}" :aria-pressed="theme === 'dark'" @click="theme = 'dark'; emit('theme', 'dark', $event)">深色</button><button :class="{active: theme === 'light'}" :aria-pressed="theme === 'light'" @click="theme = 'light'; emit('theme', 'light', $event)">浅色</button></div></div>
       <div class="settings-card">
         <div>
-          <h3>阅览操作侧<SettingTooltip label="阅览操作侧" text="翻转普通详情和流式阅览的底栏。当前浏览器立即生效，电脑和手机可以各自设置。" /></h3>
+          <h3>阅览操作侧<SettingTooltip label="阅览操作侧" text="调整普通详情和流式阅览底栏里收藏与评分的位置，保留上一件在左、下一件在右。当前浏览器立即生效。" /></h3>
           <p>把收藏、评分等常用控件放在顺手的一侧。</p>
         </div>
         <div class="theme-choices" role="group" aria-label="阅览操作侧">
           <button type="button" :class="{active: handMode === 'left'}" :aria-pressed="handMode === 'left'" @click="setHandMode('left')">左手</button>
           <button type="button" :class="{active: handMode === 'right'}" :aria-pressed="handMode === 'right'" @click="setHandMode('right')">右手</button>
         </div>
+      </div>
+      <div class="settings-card">
+        <div>
+          <h3>原图慢载垫底延迟<SettingTooltip label="原图慢载垫底延迟" text="打开大图超过设定毫秒仍未载入时，才显示同页缩略图垫底，本地秒开不闪烁。默认 300 毫秒，设为 0 则立即垫底，保存在当前浏览器。" /></h3>
+          <p>原图在设定时间内未载入时再显示模糊缩略图垫底（默认 {{ DEFAULT_UNDERLAY_DELAY_MS }} 毫秒）。</p>
+        </div>
+        <form class="settings-controls" @submit.prevent="saveUnderlayDelay">
+          <input v-model="underlayDelay" type="number" min="0" :max="MAX_UNDERLAY_DELAY_MS" step="50" aria-label="原图慢载垫底延迟（毫秒）">
+          <span class="muted">ms</span>
+          <button type="submit">保存</button>
+        </form>
       </div>
       <p v-if="settings.version" class="settings-version muted">版本 {{ settings.version }}<template v-if="settings.build"> · 内部构建 {{ settings.build }}</template></p>
     </template>

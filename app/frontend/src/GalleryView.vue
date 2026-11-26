@@ -17,7 +17,7 @@ const emit = defineEmits<{open: [index: number, work: WorkCard]; artist: [id: nu
 const viewportRevision = ref(0)
 const viewport = ref<HTMLDivElement | null>(null), windowElement = ref<HTMLDivElement | null>(null), works = ref<WorkCard[]>([]), total = ref(0)
 const page = ref(0), start = ref(0), columns = ref(5), width = ref(1000), loading = ref(false), error = ref('')
-const animationSuspended = ref(false), expired = ref(false), totalExact = ref(true), ordinalExact = ref(true)
+const animationSuspended = ref(false), fastScrolling = ref(false), expired = ref(false), totalExact = ref(true), ordinalExact = ref(true)
 const hasMore = ref(false), hasPrevious = ref(false)
 let generation: number | undefined
 const costNotice = ref('')
@@ -27,15 +27,16 @@ const profileElement = ref<HTMLDivElement | null>(null), profileHeight = ref(0)
 const profileRequest = new LatestIntent()
 const request = new LatestIntent(), restoration = new LatestIntent()
 let observer: ResizeObserver | null = null, profileObserver: ResizeObserver | null = null, restoreIndex = 0, refreshTimer = 0, restoring = false, scrollFrame = 0
-let animationIdleTimer = 0
+let animationIdleTimer = 0, fastScrollTimer = 0, lastScrollTop = 0, lastScrollAt = 0
 let failedExtension: number | null = null, entryPending = false
 const REFRESH_MS = 12000
 const ANIMATION_RESUME_MS = 220
+const FAST_SCROLL_RESUME_MS = 110
 let catalogueRevision: number | undefined
 let consumedSeed: GallerySeed | null | undefined
 async function cursorRange(extras: Record<string, string | number>, signal: AbortSignal, anchorId?: number) {
   try {
-    const data = await api<CursorGalleryBatch>(url('/api/library/cursor', props.query, extras), {signal})
+    const data = await api<CursorGalleryBatch>(url('/api/library/cursor', props.query, extras), {signal, priority: 'high'})
     if (extras.cursor && generation !== undefined && data.generation !== generation && !data.continuation_rebased) throw new ApiReadError('图库定位需要更新', 'cursor_expired')
     return data
   } catch (failure) {
@@ -43,8 +44,8 @@ async function cursorRange(extras: Record<string, string | number>, signal: Abor
     if (!(failure instanceof ApiReadError) || failure.code !== 'cursor_expired' || !extras.cursor || !anchorId) throw failure
     // A single identity rebase preserves this window's original scope, ceiling
     // and direction. A removed anchor remains an explicit recoverable failure.
-    const anchor = await api<{anchor_cursor: string}>(url(`/api/works/${anchorId}/cursor-neighbors`, props.query), {signal})
-    const data = await api<CursorGalleryBatch>(url('/api/library/cursor', props.query, {...extras, cursor: anchor.anchor_cursor}), {signal})
+    const anchor = await api<{anchor_cursor: string}>(url(`/api/works/${anchorId}/cursor-neighbors`, props.query), {signal, priority: 'high'})
+    const data = await api<CursorGalleryBatch>(url('/api/library/cursor', props.query, {...extras, cursor: anchor.anchor_cursor}), {signal, priority: 'high'})
     return {...data, continuation_rebased: true}
   }
 }
@@ -119,7 +120,7 @@ async function fetchRange(offset: number, limit: number, anchor: number, backgro
     const anchorWork = background ? works.value[0] : null
     const useCursor = offset === 0 || !!anchorWork?.cursor
     const extras = {limit, compact: 1, ...(anchorWork?.cursor ? {cursor: anchorWork.cursor, anchor_work_id: anchorWork.id} : useCursor ? {} : {offset})}
-    const data = prepared || normalizeGalleryBatch(useCursor ? await cursorRange(extras, ticket.signal, anchorWork?.id) : await api<CursorGalleryBatch>(url('/api/library', props.query, extras), {signal: ticket.signal}), offset)
+    const data = prepared || normalizeGalleryBatch(useCursor ? await cursorRange(extras, ticket.signal, anchorWork?.id) : await api<CursorGalleryBatch>(url('/api/library', props.query, extras), {signal: ticket.signal, priority: 'high'}), offset)
     generation = data.generation ?? generation
     expired.value = false; totalExact.value = data.total_exact !== false; ordinalExact.value = data.ordinal_exact !== false
     hasMore.value = data.has_more ?? offset + data.items.length < data.total
@@ -237,7 +238,13 @@ async function extend(direction: number) {
   } catch (failure) {
     if (ticket.current()) { if (failure instanceof ApiReadError && failure.code === 'cursor_expired') expired.value = true; failedExtension = direction; error.value = failure instanceof Error ? failure.message : '更多作品暂时无法载入' }
   }
-  finally { if (ticket.current()) { loading.value = false; queueRefresh() } }
+  finally {
+    if (ticket.current()) {
+      loading.value = false
+      queueRefresh()
+      if (!error.value && !restoring) requestAnimationFrame(() => readScroll())
+    }
+  }
 }
 async function recoverRange() {
   const row = rows.value.find(row => row.end > (viewport.value?.scrollTop || 0))
@@ -245,7 +252,7 @@ async function recoverRange() {
   const ticket = request.begin(); loading.value = true
   try {
     const params = new URLSearchParams(props.query)
-    const data = normalizeGalleryBatch(await api<CursorGalleryBatch>(url('/api/library/cursor', params.toString(), {limit: props.continuous ? 240 : props.pageSize, compact: 1, ...(anchorWork ? {anchor_work_id: anchorWork.id} : {})}), {signal: ticket.signal}))
+    const data = normalizeGalleryBatch(await api<CursorGalleryBatch>(url('/api/library/cursor', params.toString(), {limit: props.continuous ? 240 : props.pageSize, compact: 1, ...(anchorWork ? {anchor_work_id: anchorWork.id} : {})}), {signal: ticket.signal, priority: 'high'}))
     if (!ticket.current()) return
     params.set('ceiling', String(data.ceiling)); params.set('as_of', data.as_of)
     data.ordinal_exact = false
@@ -259,6 +266,20 @@ function retryFailedRange() {
   else restart()
 }
 function scroll() {
+  const top = viewport.value?.scrollTop || 0
+  const now = performance.now()
+  const delta = Math.abs(top - lastScrollTop)
+  const elapsed = Math.max(16, now - lastScrollAt)
+  if (!restoring && !entryPending && lastScrollAt > 0 && (delta >= 600 || delta / elapsed >= 2.5)) {
+    fastScrolling.value = true
+    clearTimeout(fastScrollTimer)
+    fastScrollTimer = window.setTimeout(() => {
+      fastScrollTimer = 0
+      fastScrolling.value = false
+    }, FAST_SCROLL_RESUME_MS)
+  }
+  lastScrollTop = top
+  lastScrollAt = now
   animationSuspended.value = true
   clearTimeout(animationIdleTimer)
   animationIdleTimer = window.setTimeout(() => {
@@ -277,8 +298,8 @@ function readScroll() {
   if (work) emit('anchor', restoreIndex, work.id)
   queueRefresh()
   if (!props.continuous || loading.value || error.value) return
-  if (row.index > Math.ceil(works.value.length / columns.value) - 12) void extend(1)
-  else if (row.index < 6) void extend(-1)
+  if (row.index > Math.ceil(works.value.length / columns.value) - 18) void extend(1)
+  else if (row.index < 8) void extend(-1)
 }
 watch(() => props.exactTotal, count => { if (count !== undefined) { total.value = count; totalExact.value = true } })
 watch(() => [props.query, props.pageSize, props.continuous, props.resetKey], restart)
@@ -321,7 +342,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', visibilityChanged)
   restart()
 })
-onBeforeUnmount(() => { request.cancel(); restoration.cancel(); profileRequest.cancel(); observer?.disconnect(); profileObserver?.disconnect(); clearTimeout(refreshTimer); clearTimeout(animationIdleTimer); cancelAnimationFrame(scrollFrame); window.removeEventListener('archive-updated', archiveUpdated); document.removeEventListener('visibilitychange', visibilityChanged) })
+onBeforeUnmount(() => { request.cancel(); restoration.cancel(); profileRequest.cancel(); observer?.disconnect(); profileObserver?.disconnect(); clearTimeout(refreshTimer); clearTimeout(animationIdleTimer); clearTimeout(fastScrollTimer); cancelAnimationFrame(scrollFrame); window.removeEventListener('archive-updated', archiveUpdated); document.removeEventListener('visibilitychange', visibilityChanged) })
 defineExpose({
   isAtBeginning: () => (!props.continuous ? page.value === 0 : start.value === 0) && (viewport.value?.scrollTop || 0) < 4,
   snapshot: (): GalleryBatch | null => works.value.length ? {
@@ -352,7 +373,7 @@ defineExpose({
         <div v-for="row in rows" :key="String(row.key)" class="gallery-row" :style="{transform: `translateY(${row.start - profileHeight}px)`, gridTemplateColumns: `repeat(${columns},minmax(0,1fr))`}">
           <article v-for="(work, col) in works.slice(row.index * columns, (row.index + 1) * columns)" :key="work.id"
             class="work-card" :class="{'is-hidden': work.is_hidden}" :data-work-id="work.id">
-            <button class="card-open" :aria-label="`查看 ${work.title}${work.x_restrict === 2 ? '，R-18G' : work.x_restrict === 1 ? '，R-18' : ''}${cardSourceLabel(work) ? `，${cardSourceLabel(work)}：${cardSourceReason(work) || '详情可查看原因'}` : ''}`" @click="emit('open', start + row.index * columns + col, work)"><div class="card-picture"><GalleryCardImage :thumbnail="work.thumbnail" :preview="work.preview || null" :media-revision="catalogueRevision" :preview-status="work.preview_status || 'pending'" :recovery="work.recovery" :archive="work.archive" :processing="work.processing" :animation="work.type === 'ugoira'" :suspended="animationSuspended" :label="work.title" /><RestrictionBadge :value="work.x_restrict" /><span v-if="work.rating" class="card-rating" :aria-label="`${work.rating} 星`">★ {{ work.rating }}</span><span v-if="cardSourceLabel(work)" class="card-source" :title="cardSourceReason(work) || cardSourceLabel(work) || undefined">{{ cardSourceLabel(work) }}</span><span v-if="work.type === 'ugoira' || work.page_count > 1" class="card-count">{{ work.type === 'ugoira' ? '动图' : work.page_count + ' 页' }}</span></div><strong>{{ work.title }}</strong></button>
+            <button class="card-open" :aria-label="`查看 ${work.title}${work.x_restrict === 2 ? '，R-18G' : work.x_restrict === 1 ? '，R-18' : ''}${cardSourceLabel(work) ? `，${cardSourceLabel(work)}：${cardSourceReason(work) || '详情可查看原因'}` : ''}`" @click="emit('open', start + row.index * columns + col, work)"><div class="card-picture"><GalleryCardImage :thumbnail="work.thumbnail" :preview="work.preview || null" :media-revision="catalogueRevision" :preview-status="work.preview_status || 'pending'" :recovery="work.recovery" :archive="work.archive" :processing="work.processing" :animation="work.type === 'ugoira'" :suspended="animationSuspended" :defer-load="fastScrolling || loading" :label="work.title" /><RestrictionBadge :value="work.x_restrict" /><span v-if="work.rating" class="card-rating" :aria-label="`${work.rating} 星`">★ {{ work.rating }}</span><span v-if="cardSourceLabel(work)" class="card-source" :title="cardSourceReason(work) || cardSourceLabel(work) || undefined">{{ cardSourceLabel(work) }}</span><span v-if="work.type === 'ugoira' || work.page_count > 1" class="card-count">{{ work.type === 'ugoira' ? '动图' : work.page_count + ' 页' }}</span></div><strong>{{ work.title }}</strong></button>
             <button class="card-artist" @click="emit('artist', work.artist_id)">{{ work.artist_name }}<span v-if="work.is_hidden"> · 已隐藏</span></button>
             <BookmarkButton :work-id="work.id" :initial="work.bookmark" @message="emit('message', $event)" />
           </article>

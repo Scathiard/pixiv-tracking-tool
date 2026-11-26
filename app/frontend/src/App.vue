@@ -347,17 +347,17 @@ onBeforeUnmount(() => {
           </div>
           <div class="reading-toolbar-inner">
             <template v-if="mode === 'reader'">
-              <button class="softbtn reader-nav-button" aria-label="上一件作品" :disabled="!ordinaryNeighbors?.previous" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
+              <button class="softbtn reader-nav-button reader-nav-prev" aria-label="上一件作品" :disabled="!ordinaryNeighbors?.previous" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
               <div class="reading-counter"><strong>{{ currentWork?.title }}</strong><small><span class="reading-work-count">{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total + ' 件' : '当前范围阅览' }}</span><span class="reading-page-count">第 {{ (activePage?.page ?? 0) + 1 }} / {{ currentWork?.display_page_count || 1 }} 页</span></small></div>
               <StarRating v-if="currentWork" :rating="recentRatings.get(currentWork.id) ?? currentWork.rating" :busy="ratingSaves.has(currentWork.id)" @change="rateWork(currentWork!.id, $event)" />
               <BookmarkButton v-if="currentWork" :key="currentWork.id" :work-id="currentWork.id" :initial="currentWork.bookmark" @message="message($event, true)" />
-              <button class="reader-nav-button" aria-label="下一件作品" :disabled="!ordinaryNeighbors?.next" @click="navigate(1)"><span class="reader-nav-label">下一件</span><Icon name="right" /></button>
+              <button class="reader-nav-button reader-nav-next" aria-label="下一件作品" :disabled="!ordinaryNeighbors?.next" @click="navigate(1)"><span class="reader-nav-label">下一件</span><Icon name="right" /></button>
             </template>
             <template v-else>
-              <button class="softbtn reader-nav-button" aria-label="上一件作品" :disabled="!activePage || activePage.previous_work_index == null" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
+              <button class="softbtn reader-nav-button reader-nav-prev" aria-label="上一件作品" :disabled="!activePage || activePage.previous_work_index == null" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
               <button class="reading-counter reading-work-info" aria-label="作品信息与整理" :title="activePage ? activePage.title + ' · 作品信息与整理' : '作品信息与整理'" :disabled="!activePage" @click="activePage && managePage(activePage)"><strong>{{ activePage?.title || '流式阅览' }}</strong><small><span class="reading-work-count">{{ flowOrdinalKnown ? (activePage?.work_index ?? 0) + 1 + ' / ' + (totalExact ? total : '未计数') + ' 件' : '当前范围阅览' }}</span><span class="reading-page-count">第 {{ (activePage?.page ?? 0) + 1 }} / {{ activePage?.page_count || 1 }} 页</span></small></button>
               <BookmarkButton v-if="activePage" :key="activePage.work_id" :work-id="activePage.work_id" :initial="activePage.bookmark" @message="message($event, true)" />
-              <button class="reader-nav-button" aria-label="下一件作品" :disabled="!activePage || readingOrder === 'random' && total <= 1 || readingOrder === 'sequential' && activePage.has_next_work === false" @click="navigate(1)"><span class="reader-nav-label">下一件</span><Icon name="right" /></button>
+              <button class="reader-nav-button reader-nav-next" aria-label="下一件作品" :disabled="!activePage || readingOrder === 'random' && total <= 1 || readingOrder === 'sequential' && activePage.has_next_work === false" @click="navigate(1)"><span class="reader-nav-label">下一件</span><Icon name="right" /></button>
             </template>
           </div>
         </footer>
@@ -386,8 +386,10 @@ onBeforeUnmount(() => {
 @media (hover: hover) { .saved-scope-row:not(:hover):not(:focus-within) .scope-actions { display: none; } }
 .sidebar-collapsed:not(.is-open) .scope-actions { display: none; }
 .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) minmax(0,1fr) auto 44px var(--reader-nav-width); }
+.hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) 44px auto minmax(0,1fr) var(--reader-nav-width); }
 @media (max-width: 390px) {
   .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px minmax(0,1fr) auto 36px 36px; gap: 2px; }
+  .hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px 36px auto minmax(0,1fr) 36px; }
   .reading-toolbar.is-detail .reader-nav-button, .reading-toolbar.is-detail .bookmark-button { width: 36px; min-width: 36px; padding-inline: 4px; }
 }
 .gallery-heading { position: relative; }

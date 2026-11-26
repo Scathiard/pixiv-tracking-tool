@@ -1,7 +1,7 @@
 """Version and build identifiers shared by the application and packaging."""
 
 __version__ = "0.2.1"
-__build__ = "20261126.2"
+__build__ = "20261126.3"
 DIAGNOSTIC_BUILD = False
 
 DISPLAY_VERSION = f"{__version__} · 构建 {__build__}"

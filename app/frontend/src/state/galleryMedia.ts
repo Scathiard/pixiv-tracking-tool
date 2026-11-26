@@ -5,8 +5,9 @@ export interface CardMedia {
 }
 
 /** The caller controls the bounded foreground media lifetime. */
-export function galleryMediaSource(media: CardMedia, active: boolean, thumbnailFailed: boolean, previewFailed: boolean) {
+export function galleryMediaSource(media: CardMedia, active: boolean, thumbnailFailed: boolean, previewFailed: boolean, staticReady = true) {
   if (media.animation && media.preview && active && !previewFailed) return {url: media.preview, kind: 'animation'}
+  if (!staticReady) return null
   if (media.thumbnail && !thumbnailFailed) return {url: media.thumbnail, kind: 'thumbnail'}
   if (media.preview && active && !previewFailed) return {url: media.preview, kind: media.animation ? 'animation' : 'original'}
   return null

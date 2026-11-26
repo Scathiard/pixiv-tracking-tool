@@ -53,10 +53,6 @@ def _quit_app(icon: pystray.Icon):
     lifecycle.emit("quit_requested", source="tray_menu")
     icon._quit_requested = True
     icon.title = "PixivTracker · 正在退出"
-    try:
-        icon.notify("正在退出：等待当前读写收尾，未完成任务下次继续。", "Pixiv Tracker")
-    except Exception:
-        pass
     from src.web import request_shutdown
     request_shutdown()
     done = getattr(icon, "_shutdown_complete", None)
