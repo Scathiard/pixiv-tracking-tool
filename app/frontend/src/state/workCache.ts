@@ -1,6 +1,6 @@
 import { api } from '../api'
 import { isOlderCatalogue, type WorkDetail } from '../types'
-import { bookmarkState } from './bookmarks'
+import { bookmarkState, ingestBookmark } from './bookmarks'
 
 // Cache only the small opening/detail response; long image-page windows belong
 // to PageReader and are released as the reader moves. A single aborted caller
@@ -35,5 +35,6 @@ export async function workDetail(id: number, revisionId: string | null | undefin
     }
   }
   signal.throwIfAborted()
+  if (value.bookmark) ingestBookmark(id, value.bookmark)
   return {...value, bookmark: bookmarkState(id) || value.bookmark}
 }

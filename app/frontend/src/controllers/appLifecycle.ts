@@ -183,6 +183,7 @@ export interface LifecycleControllerContext {
   observeCatalogueData: (revision: number | undefined) => void
   ingestBookmark: (id: number, bookmark: WorkDetail['bookmark']) => void
   refreshBookmark: (id: number) => void
+  readBookmark: (id: number, force?: boolean) => Promise<unknown>
   cancelBookmarkRefresh: () => void
   resumeBookmarkPolling: () => void
   syncRecentBookmarks: () => Promise<unknown>
@@ -201,6 +202,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
   let revealNewContent = false
   let hiddenCatalogueUpdate = false
   let toastTimer = 0
+  let syncReadbackTimer = 0
   let lastKeyTime = 0
   let failedNavigation: (() => void) | null = null
 
@@ -540,11 +542,29 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
 
   function catalogueVisibilityChanged() {
     if (document.hidden) {
+      clearTimeout(syncReadbackTimer)
       ctx.stopRandomWarm()
       ctx.cancelBookmarkRefresh()
     } else {
-      void ctx.syncRecentBookmarks().catch(() => undefined)
+      ctx.invalidateWorkCache()
+      const activeId = ctx.section.value === 'library' && ctx.mode.value !== 'gallery'
+        ? ctx.activePage.value?.work_id || ctx.currentWork.value?.id
+        : undefined
+      void ctx.syncRecentBookmarks().then(result => {
+        if (!activeId || document.hidden) return
+        if ((result as { scheduled?: unknown } | null)?.scheduled) {
+          clearTimeout(syncReadbackTimer)
+          syncReadbackTimer = window.setTimeout(() => {
+            if (document.hidden) return
+            const currentId = ctx.activePage.value?.work_id || ctx.currentWork.value?.id
+            if (ctx.section.value === 'library' && ctx.mode.value !== 'gallery' && currentId === activeId) {
+              void ctx.readBookmark(activeId, true).catch(() => undefined)
+            }
+          }, 1500)
+        }
+      }).catch(() => undefined)
       ctx.resumeBookmarkPolling()
+      if (activeId) ctx.refreshBookmark(activeId)
       ctx.queueRandomWarm()
       if (hiddenCatalogueUpdate) void checkForNewWorks()
     }
@@ -641,6 +661,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
     newContentRequest.cancel()
     ctx.cancelRailRequest()
     clearTimeout(toastTimer)
+    clearTimeout(syncReadbackTimer)
     ctx.clearSearchTimer()
     window.removeEventListener('keydown', handleKey)
     window.removeEventListener('focus', foreground)

@@ -66,7 +66,7 @@ def bookmark_snapshot(bookmark, operation=None, account_id=None, work_id=None,
 class BookmarkService:
     def __init__(self, database, remote, max_workers=4, max_pending=128,
                  is_available=None, current_account=None, fresh_seconds=45,
-                 clock=None, auto_refresh_seconds=300):
+                 clock=None, auto_refresh_seconds=15, recent_sync_cooldown_seconds=30):
         self.database = database
         self.remote = remote
         self.max_workers = max_workers
@@ -77,6 +77,7 @@ class BookmarkService:
         self._current_account = current_account
         self._fresh_seconds = fresh_seconds
         self._auto_refresh_seconds = auto_refresh_seconds
+        self._recent_sync_cooldown_seconds = recent_sync_cooldown_seconds
         self._clock = clock or time.monotonic
         self._fresh = OrderedDict()
         self._last_account_id = None
@@ -135,7 +136,7 @@ class BookmarkService:
             self._last_account_id = None
 
     def request_recent_sync(self, *, cooldown=False):
-        """Queue one bounded background scan; foreground calls share a 180s gate."""
+        """Queue one bounded background scan; foreground calls share a 30s gate."""
         account, _ = self._account_context()
         with self._lock:
             if (self._refresh_executor is None or not self._accepting
@@ -143,7 +144,7 @@ class BookmarkService:
                 return {"scheduled": False}
             if self._sync_future is not None and not self._sync_future.done():
                 return {"scheduled": False}
-            if cooldown and self._clock() - self._last_sync.get(account, float("-inf")) < 180:
+            if cooldown and self._clock() - self._last_sync.get(account, float("-inf")) < self._recent_sync_cooldown_seconds:
                 return {"scheduled": False, "cooldown": True}
             self._last_sync[account] = self._clock()
             future = self._refresh_executor.submit(self.sync_recent_bookmarks)

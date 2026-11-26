@@ -31,7 +31,7 @@ import RestrictionBadge from './components/RestrictionBadge.vue'
 import Icon from './components/Icon.vue'
 import BrandMark from './components/BrandMark.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
-import { bookmarkState, ingestBookmark, refreshBookmark, cancelBookmarkRefresh, resumeBookmarkPolling, syncBookmark, syncRecentBookmarks, addBookmark, onBookmarkMessage } from './state/bookmarks'
+import { bookmarkState, ingestBookmark, refreshBookmark, readBookmark, cancelBookmarkRefresh, resumeBookmarkPolling, syncBookmark, syncRecentBookmarks, addBookmark, onBookmarkMessage } from './state/bookmarks'
 import { computeFilterSummary, computeGalleryHeading, createGalleryController } from './controllers/galleryController.ts'
 import { createReaderController } from './controllers/readerController.ts'
 import { createFeedController } from './controllers/feedController.ts'
@@ -204,6 +204,7 @@ lifecycle = createAppLifecycleController({
   observeCatalogueData,
   ingestBookmark,
   refreshBookmark,
+  readBookmark,
   cancelBookmarkRefresh,
   resumeBookmarkPolling,
   syncRecentBookmarks,

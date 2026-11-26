@@ -178,7 +178,7 @@ export async function syncBookmark(id: number, automatic = false) {
 }
 export function refreshBookmark(id: number) {
   clearTimeout(refreshTimer); queuedRefresh = 0
-  if (Date.now() - (lastRefresh.get(id) || 0) < 45000) return
+  if (Date.now() - (lastRefresh.get(id) || 0) < 10000) return
   queuedRefresh = id
   clearTimeout(refreshTimer)
   const delay = 150
