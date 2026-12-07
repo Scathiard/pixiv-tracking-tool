@@ -197,6 +197,51 @@ export async function preparePageDisplay(page: ReaderImage | undefined, signal: 
   signal.throwIfAborted()
   if (!page || !readerPreview(page)) await preparePageImage(page, signal)
 }
+/** In stream mode, bound original blocking when no preview exists so slow links do not lock navigation. */
+export async function prepareStreamDisplay(page: ReaderImage | undefined, signal: AbortSignal, maxWaitMs = 350): Promise<void> {
+  signal.throwIfAborted()
+  if (!page || readerPreview(page)) return
+  const child = new AbortController()
+  let settled = false
+  let timedOut = false
+  await new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      signal.removeEventListener('abort', onCallerAbort)
+    }
+    const onCallerAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      child.abort(signal.reason)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onCallerAbort, {once: true})
+    timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      timedOut = true
+      cleanup()
+      child.abort(new DOMException('Stream preview wait elapsed', 'AbortError'))
+      resolve()
+    }, maxWaitMs)
+    preparePageImage(page, child.signal).then(
+      () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      },
+      error => {
+        if (settled || timedOut) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
 /** Share in-flight targets and retain at most eight ready adjacent images. */
 export function prepareImage(src: string | null, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason)
@@ -241,6 +286,7 @@ function loadImage(src: string, signal: AbortSignal): Promise<HTMLImageElement> 
       if (failure) {
         if (failure.name === 'AbortError') observation?.cancel('caller')
         else observation?.error(failure)
+        image.src = ''
         image.removeAttribute('src'); reject(failure)
       }
       else resolve(image)

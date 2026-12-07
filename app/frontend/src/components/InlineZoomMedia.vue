@@ -4,7 +4,7 @@ import MediaImage from '../MediaImage.vue'
 import type { PageData } from '../types'
 import { boundInlineTransform, inlineZoomAt, inlineZoomFrame, INLINE_ZOOM_DURATION, type InlineTransform } from '../state/inlineZoom'
 
-const props = defineProps<{page: PageData; inactive?: boolean}>()
+const props = defineProps<{page: PageData; inactive?: boolean; suspendOriginal?: boolean; prioritize?: boolean}>()
 const emit = defineEmits<{size: [width: number, height: number]; engaged: [value: boolean]}>()
 const frame = ref<HTMLDivElement | null>(null)
 const transform = ref<InlineTransform>({scale: 1, x: 0, y: 0})
@@ -208,6 +208,7 @@ onBeforeUnmount(() => { motionQuery?.removeEventListener('change', reducedMotion
       <MediaImage :src="page.src" :preview="page.preview" :label="page.title" :state="page.state"
         :width="page.width || undefined" :height="page.height || undefined" :recovery="page.recovery"
         :processing="page.processing" :archive="page.archive" :animation="page.type === 'ugoira'"
+        :suspend-original="suspendOriginal" :prioritize="prioritize"
         @size="(width, height) => emit('size', width, height)" />
     </div>
     <span v-if="active" class="inline-zoom-label" aria-hidden="true">{{ Math.round(transform.scale * 100) }}% · 双击还原</span>

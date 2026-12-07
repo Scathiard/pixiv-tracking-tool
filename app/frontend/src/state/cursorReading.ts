@@ -30,7 +30,7 @@ export class CursorReading {
   constructor(query: string, options: CursorReadingOptions = {}) {
     this.query = new URLSearchParams(query)
     for (const name of TRANSPORT_PARAMETERS) this.query.delete(name)
-    this.request = options.request || ((path, settings) => api<CursorPageBatch>(path, settings))
+    this.request = options.request || ((path, settings) => api<CursorPageBatch>(path, {...settings, priority: 'high'}))
     this.maximum = Math.min(MAX_PAGES, Math.max(1, Number.isSafeInteger(options.maxPages) ? options.maxPages! : MAX_PAGES))
   }
 

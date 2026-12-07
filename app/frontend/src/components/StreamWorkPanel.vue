@@ -3,7 +3,7 @@ import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useVirtualizer} from '@tanstack/vue-virtual'
 import {isOlderCatalogue, needsPageRefresh, type Anchor, type PageBatch, type PageData, type PageLoader} from '../types'
 import {LatestIntent} from '../interaction'
-import {ApiReadError, preparePageDisplay, preparePageImage} from '../api'
+import {ApiReadError, preparePageImage, prepareStreamDisplay} from '../api'
 import {observeCatalogueData} from '../state/catalogue'
 import {sameStreamWork, streamPageWindow} from '../state/streamReader'
 import InlineZoomMedia from './InlineZoomMedia.vue'
@@ -14,13 +14,13 @@ const emit = defineEmits<{
   activity: [state: {phase: string; error: string}]; recover: [page: PageData | null]
 }>()
 const viewport = ref<HTMLDivElement | null>(null), pages = ref<PageData[]>([]), total = ref(0)
-const size = ref({width: 1000, height: 760}), loading = ref(false), switching = ref(false), phase = ref(''), error = ref('')
+const size = ref({width: 1000, height: 760}), loading = ref(false), switching = ref(false), phase = ref(''), error = ref(''), focusedIndex = ref(props.initial.index)
 const intent = new LatestIntent()
 let observer: ResizeObserver | null = null, frame = 0, restoring = false, destroyed = false
 let lastAnchor: Anchor | null = null, catalogueRevision: number | undefined, targetIndex: number | null = null
 let adjacentPreload: AbortController | null = null, preloadIndex: number | null = null
 let refreshTimer = 0, refreshController: AbortController | null = null, forceRefreshPending = false
-let failedAction: (() => void) | null = null, expired = false
+let failedAction: (() => void) | null = null, expired = false, extendFailedAt = 0
 const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
 watch([loading, phase, error, () => props.active], () => emit('activity', {phase: loading.value ? phase.value : '', error: error.value}))
 function height(page: PageData | undefined) {
@@ -31,7 +31,7 @@ function height(page: PageData | undefined) {
 const virtual = useVirtualizer(computed(() => ({
   count: pages.value.length, getScrollElement: () => viewport.value,
   getItemKey: (index: number) => pages.value[index]!.work_id + ':' + pages.value[index]!.revision_id + ':' + pages.value[index]!.page,
-  estimateSize: (index: number) => height(pages.value[index]), overscan: 2, gap: 16,
+  estimateSize: (index: number) => height(pages.value[index]), overscan: 1, gap: 16,
 })))
 const rows = computed(() => virtual.value.getVirtualItems())
 const fullHeight = computed(() => virtual.value.getTotalSize())
@@ -68,7 +68,7 @@ function report() {
   if (restoring || !props.active || props.inactive) return
   const selected = current()
   if (!selected) return
-  lastAnchor = selected.anchor; emit('focus', selected.page, selected.anchor)
+  lastAnchor = selected.anchor; focusedIndex.value = selected.page.index; emit('focus', selected.page, selected.anchor)
   if (preloadIndex === selected.page.index || loading.value) return
   adjacentPreload?.abort(); preloadIndex = selected.page.index
   const controller = adjacentPreload = new AbortController()
@@ -96,7 +96,7 @@ async function jump(index: number, offset = 0, initial = false) {
   if (loading.value && targetIndex === index) return
   stopRefresh(); adjacentPreload?.abort(); preloadIndex = null
   const request = intent.begin()
-  targetIndex = index; phase.value = '正在准备原图，当前画面会保留…'; loading.value = true; switching.value = true; restoring = true
+  targetIndex = index; focusedIndex.value = index; extendFailedAt = 0; phase.value = '正在准备原图，当前画面会保留…'; loading.value = true; switching.value = true; restoring = true
   error.value = ''; expired = false; failedAction = () => { void jump(index, offset, initial) }
   try {
     const cached = pages.value.find(page => page.index === index)
@@ -106,7 +106,7 @@ async function jump(index: number, offset = 0, initial = false) {
     if (!request.current() || isOlderCatalogue(batch.catalogue_revision, catalogueRevision)) return
     const target = batch.items.find(page => page.index === index)
     if (!target) throw new Error('目标作品已不在当前范围内，请重试')
-    await preparePageDisplay(target, request.signal)
+    await prepareStreamDisplay(target, request.signal)
     if (!request.current()) return
     await install(batch, {work_id: target.work_id, page: target.page, offset, index: target.index, work_index: target.work_index}, request.current, initial && props.tail)
     if (request.current()) emit('ready')
@@ -143,15 +143,19 @@ async function extend(direction: number) {
     if (!request.current() || isOlderCatalogue(batch.catalogue_revision, catalogueRevision)) return
     const incoming = batch.items.filter(page => sameStreamWork(page, first))
     if (!incoming.length) throw new Error('本作品的相邻页暂时无法载入，请重试')
-    const anchor = readAnchor(); restoring = true
+    const anchor = readAnchor(); restoring = true; extendFailedAt = 0
     pages.value = streamPageWindow([...pages.value, ...incoming], first, direction)
     total.value = batch.total; catalogueRevision = batch.catalogue_revision ?? catalogueRevision
     observeCatalogueData(batch.catalogue_revision); await restore(anchor, request.current)
-  } catch (failure) { if (request.current()) fail(failure, '本作品的相邻页暂时无法载入') }
+  } catch (failure) { if (request.current()) { extendFailedAt = Date.now(); fail(failure, '本作品的相邻页暂时无法载入') } }
   finally { if (request.current()) { loading.value = false; restoring = false; report(); queueRefresh() } }
 }
 function extendIfNeeded() {
-  if (!props.active || props.inactive || loading.value || restoring || error.value || !rows.value.length) return
+  if (!props.active || props.inactive || loading.value || restoring || !rows.value.length) return
+  if (error.value) {
+    if (!extendFailedAt || Date.now() - extendFailedAt < 1200) return
+    error.value = ''
+  }
   const selected = current(), first = pages.value[0], last = pages.value.at(-1)
   const local = pages.value.findIndex(page => page.index === selected?.page.index)
   if (local < 0) return
@@ -159,6 +163,18 @@ function extendIfNeeded() {
   const backwardMargin = pages.value.length < 16 ? Math.min(2, Math.max(0, pages.value.length - 3)) : 8
   if (local >= Math.max(1, pages.value.length - forwardMargin) && last && last.page + 1 < last.page_count) void extend(1)
   else if (local <= backwardMargin && first && first.page > 0) void extend(-1)
+}
+function nudgeExtend(direction: number): boolean {
+  const element = viewport.value, first = pages.value[0], last = pages.value.at(-1)
+  if (!props.active || props.inactive || loading.value || restoring || !element || !first || !last) return false
+  const canExtend = direction > 0
+    ? last.page + 1 < last.page_count && element.scrollTop + element.clientHeight >= element.scrollHeight - 2
+    : direction < 0 && first.page > 0 && element.scrollTop <= 2
+  if (!canExtend) return false
+  if (error.value && (!extendFailedAt || Date.now() - extendFailedAt < 800)) return false
+  error.value = ''
+  void extend(direction)
+  return true
 }
 function scroll() {
   if (frame) return
@@ -278,7 +294,7 @@ onBeforeUnmount(() => {
   destroyed = true; intent.cancel(); stopRefresh(); adjacentPreload?.abort(); observer?.disconnect(); cancelAnimationFrame(frame)
   document.removeEventListener('visibilitychange', visibilityChanged); window.removeEventListener('archive-updated', archiveUpdated)
 })
-defineExpose({readAnchor, snapshot, atEdge, jump, rebase, firstScreen, stepPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
+defineExpose({readAnchor, snapshot, atEdge, nudgeExtend, jump, rebase, firstScreen, stepPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
 </script>
 <template>
   <div class="stream-work-panel">
@@ -288,7 +304,7 @@ defineExpose({readAnchor, snapshot, atEdge, jump, rebase, firstScreen, stepPage,
           :data-global-index="pages[row.index]!.index" :data-work-id="pages[row.index]!.work_id" :data-page="pages[row.index]!.page"
           :style="{height: height(pages[row.index]) + 'px', transform: 'translateY(' + row.start + 'px)'}">
           <div class="stream-picture" :class="{'stream-single': pages[row.index]!.page_count === 1}">
-            <InlineZoomMedia :page="pages[row.index]!" :inactive="!active || inactive || switching" @size="(width, imageHeight) => dimensions(pages[row.index]!, width, imageHeight)" />
+            <InlineZoomMedia :page="pages[row.index]!" :inactive="!active || inactive || switching" :suspend-original="!active" :prioritize="active && pages[row.index]!.index === focusedIndex" @size="(width, imageHeight) => dimensions(pages[row.index]!, width, imageHeight)" />
           </div>
         </figure>
       </div>

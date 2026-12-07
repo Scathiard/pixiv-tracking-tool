@@ -2,17 +2,29 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { mediaPlaceholder, type ArchiveState, type ProcessingState, type RecoveryState } from './types'
 import { ImageTaps } from './state/imageTaps'
-import { readerPreview, useDelayedPreview } from './state/readerMedia'
+import { activeOriginalSrc, readerPreview, useDelayedPreview } from './state/readerMedia'
 import { mediaObservation } from './diagnostics'
-const props = defineProps<{src: string | null; preview?: string | null; state?: string; label: string; thumbnail?: boolean; width?: number; height?: number; recovery?: RecoveryState | null; processing?: ProcessingState; archive?: ArchiveState; animation?: boolean; flowTaps?: boolean}>()
+const props = defineProps<{src: string | null; preview?: string | null; state?: string; label: string; thumbnail?: boolean; width?: number; height?: number; recovery?: RecoveryState | null; processing?: ProcessingState; archive?: ArchiveState; animation?: boolean; flowTaps?: boolean; suspendOriginal?: boolean; prioritize?: boolean}>()
 const emit = defineEmits<{size: [width: number, height: number]; zoom: []; bookmark: []}>()
 const taps = new ImageTaps(() => emit('zoom'), () => emit('bookmark'))
 const image = ref<HTMLImageElement | null>(null), failed = ref(false), revision = ref(0)
 const originalLoaded = ref(false)
-const displaySrc = computed(() => props.src)
+const suspended = computed(() => !!props.src && !!props.suspendOriginal && !originalLoaded.value && !failed.value)
+const displaySrc = computed(() => activeOriginalSrc(props.src, props.suspendOriginal, originalLoaded.value))
 watch(revision, () => { originalLoaded.value = false }, {flush: 'sync'})
 const delayedPreview = useDelayedPreview(() => revision.value, () =>
-  props.thumbnail || failed.value || originalLoaded.value ? null : readerPreview(props))
+  props.thumbnail || failed.value || originalLoaded.value || suspended.value ? null : readerPreview(props))
+const underlaySrc = computed(() => (suspended.value ? readerPreview(props) : null) || delayedPreview.value)
+function releaseImageElement(el: HTMLImageElement | null) {
+  if (!el) return
+  el.onload = null
+  el.onerror = null
+  el.src = ''
+  el.removeAttribute('src')
+}
+watch(displaySrc, (next, prev) => {
+  if (prev && !next) releaseImageElement(image.value)
+}, {flush: 'sync'})
 const placeholder = computed(() => mediaPlaceholder(props, props.state === 'failed' ? 'failed' : 'pending', props.animation))
 watch(() => props.src, () => { taps.cancel(); failed.value = false; revision.value++ })
 watch(() => props.state, (state, previous) => {
@@ -41,23 +53,23 @@ function loadFailed(event: Event) {
   observation?.error()
   failed.value = true
 }
-onBeforeUnmount(() => { observation?.cancel('unmounted'); taps.cancel(); image.value?.removeAttribute('src') })
+onBeforeUnmount(() => { observation?.cancel('unmounted'); taps.cancel(); releaseImageElement(image.value) })
 </script>
 <template>
   <div class="media-image" :class="{'media-thumbnail': thumbnail}">
-    <img v-if="displaySrc && !failed" class="media-original" :class="{'media-with-underlay': delayedPreview}" :key="revision" ref="image" :src="displaySrc" :alt="label" :width="width" :height="height" :loading="thumbnail ? 'lazy' : undefined" draggable="false" decoding="async"
+    <img v-if="displaySrc && !failed" class="media-original" :class="{'media-with-underlay': underlaySrc}" :key="revision" ref="image" :src="displaySrc" :alt="label" :width="width" :height="height" :loading="thumbnail ? 'lazy' : undefined" :fetchpriority="thumbnail ? 'low' : prioritize === true ? 'high' : prioritize === false ? 'low' : undefined" draggable="false" decoding="async"
       @load="loaded" @error="loadFailed" @dblclick.prevent="!flowTaps && emit('zoom')"
       @pointerdown="flowTaps && $event.button === 0 && taps.down($event.pointerId, $event.clientX, $event.clientY)"
       @pointermove="flowTaps && taps.move($event.pointerId, $event.clientX, $event.clientY)"
       @pointerup="flowTaps && taps.up($event.pointerId, $event.clientX, $event.clientY)"
       @pointercancel="taps.cancelPointer($event.pointerId)">
-    <div v-else class="media-placeholder">
-      <span>{{ src ? '这张图片暂时无法显示' : placeholder.label }}</span>
+    <div v-else-if="!suspended || !underlaySrc" class="media-placeholder">
+      <span>{{ suspended ? '原图准备中…' : src ? '这张图片暂时无法显示' : placeholder.label }}</span>
       <span v-if="!src && placeholder.reason" class="placeholder-reason">{{ placeholder.reason }}</span>
-      <button v-if="src && failed && !thumbnail" type="button" class="quiet" @click.stop="failed = false; revision++">重试图片</button>
+      <button v-if="src && failed && !thumbnail && !suspended" type="button" class="quiet" @click.stop="failed = false; revision++">重试图片</button>
     </div>
-    <div v-if="delayedPreview" class="media-underlay" aria-hidden="true">
-      <img :src="delayedPreview" alt="" decoding="async" draggable="false">
+    <div v-if="underlaySrc" class="media-underlay" aria-hidden="true">
+      <img :src="underlaySrc" alt="" fetchpriority="low" decoding="async" draggable="false">
       <span>原图加载中…</span>
     </div>
   </div>

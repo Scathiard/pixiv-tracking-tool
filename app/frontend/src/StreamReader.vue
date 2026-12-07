@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {Anchor, PageData, PageLoader} from './types'
-import {preparePageDisplay} from './api'
+import {prepareStreamDisplay} from './api'
 import {LatestIntent} from './interaction'
 import {StreamWheelDrag, STREAM_WHEEL_QUIET, STREAM_WHEEL_DISTANCE, STREAM_PULL_DISTANCE, streamCanCommit, streamDragOffset, streamIdentity, sameStreamWork, type StreamInitialOpening, type StreamNeighborLoader, type StreamCandidate} from './state/streamReader'
 import StreamWorkPanel from './components/StreamWorkPanel.vue'
@@ -76,7 +76,10 @@ function focused(slot: Slot, page: PageData, anchor: Anchor) {
 function panelReady(slot: Slot) {
   slot.ready = true
   if (slot.key === activeKey.value) { booting.value = false; queueNeighbors() }
-  else if (notice.value && !navigationError.value) notice.value = ''
+  else {
+    if (notice.value && !navigationError.value) notice.value = ''
+    if (slot.position === lastDirection && navigationError.value && !active.value?.error) navigationError.value = ''
+  }
 }
 function panelActivity(slot: Slot, state: {phase: string; error: string}) {
   slot.phase = state.phase; slot.error = state.error
@@ -114,7 +117,7 @@ async function prepare(direction: number) {
     if (!candidate) { neighborStatus.value[direction] = {phase: '', error: '', absent: true}; return }
     neighborStatus.value[direction]!.phase = '正在准备相邻原图…'
     if (!candidate.target.src) throw new Error('相邻作品原图尚未就绪，当前画面已保留，请稍后重试')
-    await preparePageDisplay(candidate.target, controller.signal)
+    await prepareStreamDisplay(candidate.target, controller.signal)
     if (!owns()) return
     const target = candidate.target
     candidate.batch = {...candidate.batch, items: candidate.batch.items.filter(item => sameStreamWork(item, target))}
@@ -139,6 +142,13 @@ function pendingMessage(direction: number) {
   if (state?.absent) return direction > 0 ? '已到当前范围末尾' : '已到当前范围开头'
   return slot ? '正在准备相邻画面，请稍后再滑动' : state?.phase || '正在准备相邻作品，请稍后再滑动'
 }
+function retryOrPrepareNeighbor(direction: number) {
+  const existing = slots.value.find(slot => slot.position === direction)
+  if (existing?.error) {
+    slots.value = slots.value.filter(slot => slot.key !== existing.key)
+  }
+  void prepare(direction)
+}
 async function release(delta: number, cancelled = false, threshold = STREAM_PULL_DISTANCE) {
   if (settling.value || booting.value) return
   touch = null; clearTimeout(wheelTimer)
@@ -154,7 +164,7 @@ async function release(delta: number, cancelled = false, threshold = STREAM_PULL
       const text = pendingMessage(direction)
       if (incoming?.error || neighborStatus.value[direction]?.error) navigationError.value = text
       else notice.value = text
-      void prepare(direction)
+      retryOrPrepareNeighbor(direction)
     }
     if (displacement.value) await animate(0)
     queueNeighbors(); return
@@ -205,7 +215,10 @@ function touchMove(event: TouchEvent) {
   const delta = point.clientY - touch.y, horizontal = Math.abs(point.clientX - touch.x)
   if (horizontal > Math.abs(delta) * 1.3 && horizontal > 18) { touch.blocked = true; displacement.value = 0; return }
   const direction = delta > 0 ? -1 : 1
-  if (!(direction < 0 ? touch.top : touch.bottom) || !atEdge(direction)) { displacement.value = 0; touch.delta = 0; return }
+  if (!(direction < 0 ? touch.top : touch.bottom) || !atEdge(direction)) {
+    if (direction && !atEdge(direction)) panel()?.nudgeExtend(direction)
+    displacement.value = 0; touch.delta = 0; return
+  }
   if (event.cancelable) event.preventDefault()
   touch.delta = delta; displacement.value = streamDragOffset(delta, height)
 }
@@ -221,6 +234,8 @@ function wheel(event: WheelEvent) {
     wheelGesture.block(now); return
   }
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1)
+  const wheelDirection = Math.sign(delta)
+  if (wheelDirection && !atEdge(wheelDirection)) panel()?.nudgeExtend(wheelDirection)
   const drag = wheelGesture.feed(delta, now, atEdge)
   if (atEdge(Math.sign(delta)) && event.cancelable) event.preventDefault()
   if (!drag) return
@@ -238,7 +253,7 @@ function navigateWork(direction: number) {
     const text = pendingMessage(direction)
     if (neighborStatus.value[direction]?.error) navigationError.value = text
     else notice.value = text
-    void prepare(direction); return
+    retryOrPrepareNeighbor(direction); return
   }
   void release(-direction * Math.max(STREAM_PULL_DISTANCE, height * .25))
 }
@@ -256,7 +271,7 @@ async function boot() {
       if (batch.total) throw new Error('目标作品已不在当前范围内，请重试')
       slots.value = []; activeKey.value = ''; booting.value = false; return
     }
-    await preparePageDisplay(target, request.signal)
+    await prepareStreamDisplay(target, request.signal)
     if (!request.current() || session !== props.sessionKey) return
     const candidate: StreamCandidate = {batch, target, loader: source, prepareNeighbor: props.prepareNeighbor || fallbackNeighbor(source),
       commit: props.commitSource || (() => {})}

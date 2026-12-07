@@ -193,12 +193,12 @@ export function createFeedController(ctx: FeedControllerContext) {
         try {
           nearby = await api<CursorNeighbors>(
             url('/api/works/' + page.work_id + '/cursor-neighbors', query, page.work_cursor ? { cursor: page.work_cursor } : {}),
-            { signal },
+            { signal, priority: 'high' },
           )
         } catch (failure) {
           if (!(failure instanceof ApiReadError) || failure.code !== 'cursor_expired' || !page.work_cursor) throw failure
           signal.throwIfAborted()
-          nearby = await api<CursorNeighbors>(url('/api/works/' + page.work_id + '/cursor-neighbors', query), { signal })
+          nearby = await api<CursorNeighbors>(url('/api/works/' + page.work_id + '/cursor-neighbors', query), { signal, priority: 'high' })
         }
         if (!nearby.previous) return null
         const previous = nearby.previous
@@ -212,7 +212,7 @@ export function createFeedController(ctx: FeedControllerContext) {
             work_index: 0,
             limit: Math.min(4, previous.page_count),
           }),
-          { signal },
+          { signal, priority: 'high' },
         )
         signal.throwIfAborted()
         const target = batch.items.find(item => item.work_id === previous.work_id && item.page === previous.page_count - 1)

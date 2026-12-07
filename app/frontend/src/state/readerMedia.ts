@@ -60,6 +60,16 @@ export function readerPreview({src, preview}: ReaderImage): string | null {
   return src && preview && src !== preview ? preview : null
 }
 
+export function activeOriginalSrc(
+  src: string | null,
+  suspendOriginal = false,
+  originalLoaded = false,
+): string | null {
+  if (!src) return null
+  if (suspendOriginal && !originalLoaded) return null
+  return src
+}
+
 export function useDelayedPreview(
   revision: () => number,
   pending: () => string | null,
