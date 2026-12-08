@@ -431,6 +431,14 @@ def create_router(get_runtime):
         except KeyError as exc:
             raise HTTPException(410, "阅读范围已过期或作品已移出，请重新打开图库") from exc
 
+    @router.get("/api/reading-sessions/{session_id}/neighbors")
+    @local_read(get_runtime)
+    def reading_neighbors(session_id: str, work_id: int, mode: Literal["sequential", "random"] = "sequential", round: int = Query(0, ge=0)):
+        try:
+            return runtime().reading.neighbors(session_id, work_id, mode=mode, round_number=round)
+        except KeyError as exc:
+            raise HTTPException(410, "阅读范围已过期或作品已移出，请重新打开图库") from exc
+
     @router.get("/api/reading-sessions/{session_id}/feed")
     @local_read(get_runtime)
     def reading_feed(session_id: str, offset: int = Query(0, ge=0), limit: int = Query(48, ge=1, le=120), mode: Literal["sequential", "random"] = "sequential"):

@@ -76,6 +76,15 @@ export function createFeedController(ctx: FeedControllerContext) {
     randomLocation = null
   }
 
+  function resetVisit(visit: ReadingVisit | null = ctx.readingVisit.value) {
+    if (visit && ctx.readingVisit.value === visit) {
+      releaseVisit(visit)
+      ctx.readingVisit.value = null
+    }
+    randomPreparation.clear()
+    randomLocation = null
+  }
+
   async function ensureVisit(signal: AbortSignal) {
     if (ctx.readingVisit.value) return ctx.readingVisit.value
     ctx.navigationPhase.value = '正在准备随机清单，当前画面会保留…'
@@ -511,6 +520,7 @@ export function createFeedController(ctx: FeedControllerContext) {
     createFeedLoader,
     createStreamSource,
     dispose,
+    ensureVisit,
     enterFeed,
     focused,
     getCursorFeed,
@@ -520,6 +530,7 @@ export function createFeedController(ctx: FeedControllerContext) {
     randomTarget,
     recoverFeed,
     resetScopeState,
+    resetVisit,
     setCursorFeed,
     stopRandomWarm,
   }

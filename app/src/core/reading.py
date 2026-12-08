@@ -188,6 +188,54 @@ class ReadingSessions:
             return {"work_id": member.work_id, "revision_id": member.revision_id,
                     "work_index": index, "page_count": member.page_count, "total": len(members)}
 
+    def neighbors(self, token, work_id, *, mode="sequential", round_number=0):
+        self._mode(mode)
+        round_number = max(0, round_number)
+        with self._lock:
+            visit = self._visit(token)
+            members, _ = visit.order(mode, round_number)
+            position = next((i for i, member in enumerate(members) if member.work_id == work_id), None)
+            if position is None:
+                raise KeyError(work_id)
+            looping = mode == "random" and len(members) > 1
+
+            def _neighbor(member, idx, rnd):
+                return {
+                    "work_id": member.work_id,
+                    "revision_id": member.revision_id,
+                    "page_count": member.page_count,
+                    "cursor": f"{mode}:{rnd}:{idx}",
+                    "work_index": idx,
+                    "round": rnd,
+                }
+
+            previous_entry = None
+            if position > 0:
+                previous_entry = _neighbor(members[position - 1], position - 1, round_number)
+            elif looping and round_number > 0:
+                previous_members, _ = visit.order(mode, round_number - 1)
+                if previous_members:
+                    previous_entry = _neighbor(previous_members[-1], len(previous_members) - 1, round_number - 1)
+
+            next_entry = None
+            if position + 1 < len(members):
+                next_entry = _neighbor(members[position + 1], position + 1, round_number)
+            elif looping:
+                next_members, _ = visit.order(mode, round_number + 1)
+                if next_members:
+                    next_entry = _neighbor(next_members[0], 0, round_number + 1)
+
+            return {
+                "anchor_cursor": f"{mode}:{round_number}:{position}",
+                "generation": 0,
+                "work_id": work_id,
+                "work_index": position,
+                "round": round_number,
+                "total": len(members),
+                "previous": previous_entry,
+                "next": next_entry,
+            }
+
     def feed(self, token, *, offset=0, limit=48, mode="sequential"):
         self._mode(mode)
         if offset < 0 or not 1 <= limit <= 120:

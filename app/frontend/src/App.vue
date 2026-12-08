@@ -70,7 +70,7 @@ const gallerySeed = ref<GallerySeed | null>(null)
 const readingVisit = ref<ReadingVisit | null>(null), readingOrder = ref<ReadingOrder>('sequential')
 const flowOrdinalKnown = ref(true)
 const readingEnded = ref(false), totalExact = ref(true), cursorExpired = ref(false)
-const galleryOrdinalKnown = ref(true), ordinaryRankKnown = ref(false)
+const galleryOrdinalKnown = ref(true), ordinaryRankKnown = ref(false), ordinaryRound = ref(0)
 const ordinaryCursor = ref<string | null>(null), ordinaryNeighbors = ref<CursorNeighbors | null>(null)
 const galleryView = ref<InstanceType<typeof GalleryView> | null>(null), checkingNewContent = ref(false)
 const currentWork = ref<WorkDetail | null>(null), infoWork = ref<WorkDetail | null>(null), activePage = ref<PageData | null>(null)
@@ -116,9 +116,10 @@ galleryCtrl = createGalleryController({
 })
 
 readerCtrl = createReaderController({
-  mode, scope, section, pending, error, total, cursorExpired, infoOpen, filterOpen,
+  mode, scope, section, pending, error, total, totalExact, cursorExpired, infoOpen, filterOpen,
   removePrompt, readingEnded, navigationPhase, galleryAnchor, readerReset, ordinaryIndex,
-  desiredIndex, detailOrigin, ordinaryRankKnown, ordinaryCursor, ordinaryNeighbors,
+  desiredIndex, detailOrigin, ordinaryRankKnown, ordinaryRound, ordinaryCursor, ordinaryNeighbors,
+  readingOrder, readingVisit,
   currentWork, infoWork, activePage, initialAnchor, currentAnchor, ratingSaves, recentRatings,
   sessionKey,
   hasReadingVisit: () => Boolean(readingVisit.value),
@@ -147,6 +148,8 @@ readerCtrl = createReaderController({
   showTask: operationId => taskPanel.value?.showTask(operationId),
   nextFeedIdentity: readNeighbors => feedCtrl.nextFeedIdentity(readNeighbors),
   continueFeedAfterRemoval: next => feedCtrl.continueFeedAfterRemoval(next),
+  ensureReadingVisit: signal => feedCtrl.ensureVisit(signal),
+  resetReadingVisit: visit => feedCtrl.resetVisit(visit),
 })
 
 feedCtrl = createFeedController({
@@ -172,7 +175,7 @@ lifecycle = createAppLifecycleController({
   filterOpen, infoOpen, removePrompt, streamPanelOpen, newContent, checkingNewContent,
   total, totalExact, cursorExpired, railCounts, notification, notificationError, startup,
   pageSize, continuous, galleryAnchor, galleryReset, gallerySeed, galleryOrdinalKnown,
-  ordinaryRankKnown, ordinaryIndex, desiredIndex, ordinaryCursor, ordinaryNeighbors,
+  ordinaryRankKnown, ordinaryRound, ordinaryIndex, desiredIndex, ordinaryCursor, ordinaryNeighbors,
   readerReset, readingVisit, readingOrder, flowOrdinalKnown, readingEnded, navigationPhase,
   readerActivity, currentWork, infoWork, activePage, initialAnchor, currentAnchor, zoomPage,
   streamInitialOpening, sessionKey, router,
@@ -221,7 +224,7 @@ const {
   showArtists, showSettings, sort, tagFilter, updateRailCounts,
 } = galleryCtrl
 const {
-  bookmarkPage, bookmarkSync, hidden, loadInfo, managePage, openFolder, rateWork, remove, task,
+  bookmarkPage, bookmarkSync, changeOrdinaryOrder, hidden, loadInfo, managePage, openFolder, rateWork, remove, task,
 } = readerCtrl
 const { changeReadingOrder, enterFeed, recoverFeed, focused } = feedCtrl
 const { cancelNavigation, checkForNewWorks, initialize, message, navigate, retryNavigation, retryReading } = lifecycle
@@ -268,6 +271,7 @@ const loader = computed<PageLoader>(() => {
 watch(() => browserRoute.fullPath, () => lifecycle.handleBrowserRouteChange(browserRoute.fullPath, browserRoute.path))
 watch([scope, section], () => {
   cancelBookmarkRefresh()
+  ordinaryRound.value = 0
   readerCtrl.invalidateOrdinaryReading()
   feedCtrl.resetScopeState()
 })
@@ -336,8 +340,7 @@ onBeforeUnmount(() => {
           <StreamReader ref="reader" :loader="streamSource.loader" :prepare-neighbor="streamSource.prepareNeighbor" :commit-source="streamSource.commit" :preload-paused="pending" :initial-opening="streamInitialOpening" :session-key="sessionKey" :initial="initialAnchor" :inactive="streamPanelOpen || infoOpen || removePrompt" @focus="focused" @activity="readerActivity = $event" @recover="recoverFeed" @navigate="navigate" />
         </StreamChrome>
         <div v-if="mode !== 'feed' && readingEnded" class="empty reading-finished"><p>已到当前范围末尾</p><button @click="gallery()">返回图库</button></div><div v-if="mode !== 'feed'" class="reader-stage"><Transition name="work"><PageReader v-if="!readingEnded" :key="sessionKey" ref="reader" mode="reader" :loader="loader" :session-key="sessionKey" :initial="initialAnchor" :inactive="!!zoomPage" @focus="focused" @activity="readerActivity = $event" @recover="recoverFeed" @navigate="navigate" @artist="openArtistGallery" @zoom="zoomPage = $event" @bookmark="bookmarkPage" @manage="managePage">
-          <template #before><div v-if="mode === 'reader' && currentWork" class="detail-head"><div class="detail-nav"><button class="detail-back" @click="backFromDetail"><Icon name="left" />{{ detailOrigin === 'artists' ? '返回画师' : detailOrigin === 'feed' ? '返回流式阅览' : '返回图库' }}</button><span>{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total : '当前范围阅览' }}</span>
-              <HandModeButton />
+          <template #before><div v-if="mode === 'reader' && currentWork" class="detail-head"><div class="detail-nav"><button class="detail-back" @click="backFromDetail"><Icon name="left" />{{ detailOrigin === 'artists' ? '返回画师' : detailOrigin === 'feed' ? '返回流式阅览' : '返回图库' }}</button><div class="detail-nav-tools"><span>{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total : '当前范围阅览' }}</span><select class="detail-order" :value="readingOrder" aria-label="阅览顺序" @change="changeOrdinaryOrder(($event.target as HTMLSelectElement).value)"><option value="sequential">顺序</option><option value="random">随机</option></select><HandModeButton /></div>
             </div><div class="detail-title-row"><h1>{{ currentWork.title }}</h1><RestrictionBadge :value="currentWork.x_restrict" /><span class="detail-badge">{{ currentWork.type === 'ugoira' ? '动图' : currentWork.type === 'manga' ? '漫画' : '插画' }}</span><span v-if="currentWork.display_page_count > 1" class="detail-badge">{{ currentWork.display_page_count }} 页</span></div><div class="detail-meta"><span>画师：<button class="text-link" @click="openArtistGallery(currentWork.artist_id)">{{ currentWork.artist_name }}</button></span><span v-if="currentWork.posted_at">发布于 {{ currentWork.posted_at.slice(0, 10) }}</span></div><p v-if="sourceInaccessible(currentWork.availability)" class="source-notice">{{ sourceNotice(currentWork.availability, currentWork.recovery) || sourceStatusLabel(currentWork.availability, 'work') }}</p><p v-if="archiveNotice(currentWork)" class="source-notice">{{ archiveNotice(currentWork) }}</p><div class="detail-tags"><button v-for="tag in currentWork.tags" :key="tag" class="tag" @click="tagFilter(tag)"><TagLabel :name="tag" :details="currentWork.tag_details" /></button></div><div class="detail-actions"><a class="text-link" :href="`https://www.pixiv.net/artworks/${currentWork.pixiv_id}`" target="_blank" rel="noopener noreferrer">在 Pixiv 查看 <Icon name="external" /></a><button class="softbtn" @click="openFolder(currentWork.id)"><Icon name="folder" />本地文件</button><div class="detail-action-right"><button class="softbtn" @click="infoOpen = true; loadInfo(currentWork.id)">整理作品</button></div></div></div><div v-else class="stream-head"><div><h1>流式阅览</h1><p>当前图库范围 · {{ totalExact ? total + ' 件作品' : '数量按需统计' }}</p></div><label class="reading-order">顺序 <select :value="readingOrder" aria-label="流式阅览顺序" @change="changeReadingOrder(($event.target as HTMLSelectElement).value)"><option value="sequential">顺序阅览</option><option value="random">随机阅览</option></select></label><button class="softbtn" @click="gallery()"><Icon name="grid" />返回图库</button></div></template>
           <template #after><template v-if="mode === 'reader' && currentWork"><section class="detail-caption" aria-label="作品简介"><h2>作品简介</h2><div v-if="currentWork.caption" v-html="currentWork.caption" /><p v-else>{{ currentWork.caption_state === 'empty' ? '作者没有填写简介' : '尚未取得简介' }}</p></section></template><div v-else class="stream-end"><p>已到当前范围末尾</p><button @click="gallery()">返回图库</button></div></template>
         </PageReader></Transition></div>
@@ -402,5 +405,7 @@ onBeforeUnmount(() => {
 .reading-work-info { display: block; text-align: center; min-height: 40px; }
 .reading-work-info strong::after { content: " ···"; color: var(--muted); }
 @media (max-width: 520px) { .reading-order { gap: 4px; font-size: 11px; } .reading-order select { max-width: 110px; padding: 7px; } }
+.detail-nav-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.detail-order { background: transparent; border: 0; box-shadow: none; padding: 6px; min-height: 40px; font-size: 12px; color: var(--text); }
 .new-work-entry { position: absolute; left: 0; top: calc(100% - 1px); min-height: 16px; height: 16px; padding: 0; font-size: 10px; color: var(--muted); }
 </style>

@@ -4,8 +4,8 @@ import { LatestIntent } from '../interaction.ts'
 import { positionKey } from '../positions.ts'
 import { CursorReading } from '../state/cursorReading.ts'
 import { readLibraryEntry, type GallerySeed } from '../state/libraryEntry.ts'
-import type { CursorNeighbors, OrdinaryReadingCache } from '../state/ordinaryReading.ts'
-import { releaseVisit, startVisit, visitPages, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
+import { ordinaryRandomNeighborPath, type CursorNeighbors, type OrdinaryReadingCache } from '../state/ordinaryReading.ts'
+import { expiredReadingVisit, releaseVisit, startVisit, visitPages, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
 import {
   hasNewWorks,
   normalizeGalleryBatch,
@@ -129,6 +129,7 @@ export interface LifecycleControllerContext {
   gallerySeed: Ref<GallerySeed | null>
   galleryOrdinalKnown: Ref<boolean>
   ordinaryRankKnown: Ref<boolean>
+  ordinaryRound: Ref<number>
   ordinaryIndex: Ref<number>
   desiredIndex: Ref<number>
   ordinaryCursor: Ref<string | null>
@@ -297,10 +298,28 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
       let selectedBatch: PageBatch | null = null
       if (match) {
         const id = Number(match[1])
-        ;[preparedNeighbors, openingDetail] = await Promise.all([
-          api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, seed.query), { signal: ticket.signal }),
-          ctx.ordinaryReading.readOpening(seed.query, id, new URLSearchParams(query).get('revision_id'), ticket.signal),
-        ])
+        const revisionId = new URLSearchParams(query).get('revision_id')
+        if (ctx.readingOrder.value === 'random' && batch.total) {
+          preparedVisit = await startVisit(seed.query, ticket.signal)
+          const randomNeighborsPromise = api<CursorNeighbors>(
+            ordinaryRandomNeighborPath(preparedVisit.session_id, id, 0),
+            { signal: ticket.signal },
+          ).catch(failure => {
+            if (expiredReadingVisit(failure)) {
+              return api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, seed.query), { signal: ticket.signal })
+            }
+            throw failure
+          })
+          ;[preparedNeighbors, openingDetail] = await Promise.all([
+            randomNeighborsPromise,
+            ctx.ordinaryReading.readOpening(seed.query, id, revisionId, ticket.signal),
+          ])
+        } else {
+          ;[preparedNeighbors, openingDetail] = await Promise.all([
+            api<CursorNeighbors>(url(`/api/works/${id}/cursor-neighbors`, seed.query), { signal: ticket.signal }),
+            ctx.ordinaryReading.readOpening(seed.query, id, revisionId, ticket.signal),
+          ])
+        }
         ctx.navigationPhase.value = '正在准备图片，当前画面会保留…'
         await preparePageDisplay(openingDetail.pages[0], ticket.signal)
         openingAnchor = { work_id: id, work_index: 0, page: 0, index: 0, offset: 0 }
@@ -364,10 +383,17 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
           ctx.detailOrigin.value =
             origin.get('origin') === 'artists' ? 'artists' : origin.get('origin') === 'feed' ? 'feed' : 'gallery'
           ctx.originArtistId.value = Number(origin.get('origin_artist')) || null
-          ctx.ordinaryRankKnown.value = false
+          const hasRandomRank = ctx.readingOrder.value === 'random' && preparedNeighbors?.work_index !== undefined
+          ctx.ordinaryRankKnown.value = hasRandomRank
+          ctx.ordinaryRound.value = hasRandomRank ? (preparedNeighbors?.round ?? 0) : 0
+          const resolvedWorkIndex = hasRandomRank ? preparedNeighbors!.work_index! : openingAnchor.work_index
+          if (hasRandomRank && preparedNeighbors?.total !== undefined) {
+            ctx.total.value = preparedNeighbors.total
+            ctx.totalExact.value = true
+          }
           ctx.currentWork.value = ctx.infoWork.value = openingDetail
-          ctx.ordinaryIndex.value = ctx.desiredIndex.value = openingAnchor.work_index
-          ctx.galleryAnchor.value = openingAnchor.work_index
+          ctx.ordinaryIndex.value = ctx.desiredIndex.value = resolvedWorkIndex
+          ctx.galleryAnchor.value = hasRandomRank ? 0 : openingAnchor.work_index
           ctx.ingestBookmark(openingDetail.id, openingDetail.bookmark)
           ctx.refreshBookmark(openingDetail.id)
           ctx.observeCatalogueData(openingDetail.catalogue_revision)
