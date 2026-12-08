@@ -1,6 +1,8 @@
 # Public tree: build/runtime inputs only. Local project material stays private.
 /*
 !/.gitignore
+!/.gitattributes
+!/.github/
 !/README.md
 !/readme.en.md
 !/CHANGELOG.md
@@ -18,15 +20,35 @@
 !/app/start.bat
 !/app/src/
 !/app/static/
+!/app/tests/
 !/app/frontend/
 
 /app/frontend/*
 !/app/frontend/src/
+!/app/frontend/tests/
 !/app/frontend/index.html
 !/app/frontend/package.json
 !/app/frontend/package-lock.json
 !/app/frontend/tsconfig.json
 !/app/frontend/vite.config.ts
+
+# Public frontend tests: synthetic unit tests only (exclude local browser harnesses).
+/app/frontend/tests/*
+!/app/frontend/tests/*.test.ts
+
+# Public backend tests: synthetic pytest suites and fixture helpers only
+# (exclude local dev logs such as README.md and manual Playwright harnesses).
+/app/tests/*
+!/app/tests/conftest.py
+!/app/tests/test_*.py
+!/app/tests/client_fixture.py
+!/app/tests/projection_fixture.py
+!/app/tests/shutdown_process.py
+!/app/tests/strict_legacy_fixture.py
+!/app/tests/legacy_client_fixture.sql
+!/app/tests/parallel_reliability_observation.py
+!/app/tests/parallel_reliability_probe.py
+!/app/tests/structural_scale_probe.py
 
 # Never publish runtime data, credentials, or generated caches inside source trees.
 .env

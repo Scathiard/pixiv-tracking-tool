@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (test & build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Type-check and build
+        run: npm run build
+
+  backend:
+    name: Backend (pytest on Python 3.12.13)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: app/requirements-lock.txt
+
+      - name: Create Python 3.12.13 environment and install dependencies
+        shell: pwsh
+        run: |
+          uv venv --python 3.12.13 .venv
+          uv pip install --python .venv/Scripts/python.exe -r app/requirements-lock.txt pytest httpx
+
+      - name: Verify SQLite >= 3.51.3
+        shell: pwsh
+        run: |
+          .venv\Scripts\python.exe -c "import sqlite3, sys; print('Python:', sys.version); print('SQLite:', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 51, 3), f'SQLite {sqlite3.sqlite_version} < 3.51.3'"
+
+      - name: Run pytest suite
+        working-directory: app
+        shell: pwsh
+        run: ..\.venv\Scripts\python.exe -m pytest -q tests
