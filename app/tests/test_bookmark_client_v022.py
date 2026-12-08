@@ -66,6 +66,8 @@ def test_expired_bound_read_refreshes_once_without_replaying_get(monkeypatch):
 
 
 def test_refresh_response_stores_account_identity_without_real_token(monkeypatch):
+    monkeypatch.setattr(auth, "_refresh_flights", {})
+    auth._cancel_event.clear()
     monkeypatch.setattr(auth, "_load_token", lambda: {"refresh_token": "fake"})
     monkeypatch.setattr(auth.requests, "post", lambda *a, **k: Response(200, {
         "response": {"access_token": "a", "refresh_token": "b", "user": {"id": 123}}}))
