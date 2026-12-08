@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { ORDINARY_OPENING_PAGES, OrdinaryReadingCache, ordinaryNeighborPath, ordinaryOpeningWindow, type CursorNeighbors } from '../src/state/ordinaryReading.ts'
+import { ORDINARY_OPENING_PAGES, OrdinaryReadingCache, ordinaryNeighborPath, ordinaryOpeningWindow, ordinaryRandomNeighborPath, type CursorNeighbors } from '../src/state/ordinaryReading.ts'
 import type { WorkDetail } from '../src/types.ts'
 
 const signal = () => new AbortController().signal
@@ -140,4 +140,31 @@ test('the local window remains bounded and cancelled rapid switches cannot popul
   late.resolve(opening(9)); await nextTurn()
   await cache.readOpening('', 9, null, signal())
   assert.equal(details, 7)
+})
+
+test('ordinaryRandomNeighborPath and readRandomNeighbors cache and isolate random session rounds', async () => {
+  const paths: string[] = []
+  const cache = new OrdinaryReadingCache({
+    neighbors: async path => {
+      paths.push(path)
+      return {
+        anchor_cursor: 'random:0:1',
+        generation: 0,
+        work_index: 1,
+        round: 0,
+        total: 3,
+        previous: {work_id: 10, revision_id: 'rev-10', page_count: 1, cursor: 'random:0:0', work_index: 0, round: 0},
+        next: {work_id: 30, revision_id: 'rev-30', page_count: 2, cursor: 'random:0:2', work_index: 2, round: 0},
+      }
+    },
+    opening: async id => opening(id),
+  })
+  const first = await cache.readRandomNeighbors('sess-1', 20, 0, signal())
+  const second = await cache.readRandomNeighbors('sess-1', 20, 0, signal())
+  await cache.readRandomNeighbors('sess-1', 20, 1, signal())
+  assert.equal(first.work_index, 1)
+  assert.equal(second.next?.work_id, 30)
+  assert.equal(paths.length, 2)
+  assert.equal(paths[0], ordinaryRandomNeighborPath('sess-1', 20, 0))
+  assert.equal(paths[1], '/api/reading-sessions/sess-1/neighbors?work_id=20&mode=random&round=1')
 })

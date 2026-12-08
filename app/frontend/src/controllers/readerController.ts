@@ -7,6 +7,7 @@ import {
   type CursorNeighbors,
   type OrdinaryTarget,
 } from '../state/ordinaryReading.ts'
+import { expiredReadingVisit, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
 import type { Anchor, CursorGalleryBatch, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
 import { isOlderCatalogue } from '../types.ts'
 import type { Ref } from './galleryController.ts'
@@ -27,6 +28,7 @@ export interface ReaderControllerContext {
   pending: Ref<boolean>
   error: Ref<string>
   total: Ref<number>
+  totalExact: Ref<boolean>
   cursorExpired: Ref<boolean>
   infoOpen: Ref<boolean>
   filterOpen: Ref<boolean>
@@ -39,8 +41,11 @@ export interface ReaderControllerContext {
   desiredIndex: Ref<number>
   detailOrigin: Ref<'gallery' | 'feed' | 'artists'>
   ordinaryRankKnown: Ref<boolean>
+  ordinaryRound: Ref<number>
   ordinaryCursor: Ref<string | null>
   ordinaryNeighbors: Ref<CursorNeighbors | null>
+  readingOrder: Ref<ReadingOrder>
+  readingVisit: Ref<ReadingVisit | null>
   currentWork: Ref<WorkDetail | null>
   infoWork: Ref<WorkDetail | null>
   activePage: Ref<PageData | null>
@@ -68,6 +73,8 @@ export interface ReaderControllerContext {
   showTask: (operationId: string) => unknown
   nextFeedIdentity: (readNeighbors: (id: number, cursor?: string) => Promise<CursorNeighbors>) => Promise<{ id: number; round: number } | null>
   continueFeedAfterRemoval: (next: { id: number; round: number }) => Promise<void>
+  ensureReadingVisit: (signal: AbortSignal) => Promise<ReadingVisit>
+  resetReadingVisit: (visit: ReadingVisit | null) => void
 }
 
 export function createReaderController(ctx: ReaderControllerContext) {
@@ -103,20 +110,44 @@ export function createReaderController(ctx: ReaderControllerContext) {
     adjacentPreload?.abort()
     const controller = (adjacentPreload = new AbortController())
     const query = ctx.scope.value
+    const visit = ctx.readingOrder.value === 'random' ? ctx.readingVisit.value : null
     // Only the two immediate neighbors; never recurse through their neighbors.
     for (const direction of ['previous', 'next'] as const) {
       const neighbor = neighbors[direction]
       if (!neighbor) continue
-      const target = { id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id }
+      const target = {
+        id: neighbor.work_id,
+        cursor: neighbor.cursor,
+        revision_id: neighbor.revision_id,
+        round: neighbor.round,
+      }
       void Promise.all([
-        ordinaryReading.readNeighbors(query, target, neighbors.generation, controller.signal, {
-          cursor: neighbors.anchor_cursor,
-          direction,
-        }),
+        visit
+          ? ordinaryReading.readRandomNeighbors(visit.session_id, target.id, target.round ?? ctx.ordinaryRound.value, controller.signal)
+          : ordinaryReading.readNeighbors(query, target, neighbors.generation, controller.signal, {
+              cursor: neighbors.anchor_cursor,
+              direction,
+            }),
         ordinaryReading.readOpening(query, target.id, target.revision_id, controller.signal).then(detail =>
           preparePageImage(detail.pages[0], controller.signal),
         ),
       ]).catch(() => {})
+    }
+  }
+
+  async function readRandomNeighborsWithRecovery(workId: number, round: number, signal: AbortSignal): Promise<CursorNeighbors> {
+    let currentRound = round
+    for (let attempt = 0; ; attempt++) {
+      const visit = await ctx.ensureReadingVisit(signal)
+      try {
+        return await ordinaryReading.readRandomNeighbors(visit.session_id, workId, currentRound, signal)
+      } catch (failure) {
+        signal.throwIfAborted()
+        if (attempt || !expiredReadingVisit(failure)) throw failure
+        ctx.resetReadingVisit(visit)
+        invalidateOrdinaryReading()
+        currentRound = 0
+      }
     }
   }
 
@@ -140,6 +171,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
     const query = ctx.scope.value
     try {
       let target = identity
+      const galleryEntry = Boolean(identity)
       const difference = index - ctx.ordinaryIndex.value
       const direction = difference > 0 ? 'next' : 'previous'
       if (!target) {
@@ -149,11 +181,17 @@ export function createReaderController(ctx: ReaderControllerContext) {
             id: ctx.currentWork.value.id,
             cursor: ctx.ordinaryCursor.value || undefined,
             revision_id: ctx.currentWork.value.revision_id,
+            round: ctx.ordinaryRound.value,
           }
-        } else if (Math.abs(difference) === 1) {
+        } else if (Math.abs(difference) === 1 || ctx.readingOrder.value === 'random') {
           const neighbor = ctx.ordinaryNeighbors.value?.[direction]
           if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
-          target = { id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id }
+          target = {
+            id: neighbor.work_id,
+            cursor: neighbor.cursor,
+            revision_id: neighbor.revision_id,
+            round: neighbor.round,
+          }
         } else {
           const data = await api<CursorGalleryBatch>(
             url('/api/library/cursor', ctx.scope.value, {
@@ -181,53 +219,57 @@ export function createReaderController(ctx: ReaderControllerContext) {
       const prefetchedOpening = ordinaryReading.readOpening(query, initialTargetId, initialRevision, ticket.signal)
       prefetchedOpening.catch(() => undefined)
       let neighbors: CursorNeighbors
-      try {
-        neighbors = await ordinaryReading.readNeighbors(
-          query,
-          target,
-          target.cursor ? ctx.ordinaryNeighbors.value?.generation : undefined,
-          ticket.signal,
-          !identity && Math.abs(difference) === 1 && ctx.ordinaryCursor.value
-            ? { cursor: ctx.ordinaryCursor.value, direction }
-            : undefined,
-        )
-        if (
-          target.cursor &&
-          ctx.ordinaryNeighbors.value &&
-          neighbors.generation !== ctx.ordinaryNeighbors.value.generation &&
-          !neighbors.continuation_rebased
-        ) {
-          throw new ApiReadError('图库定位需要更新', 'cursor_expired')
-        }
-      } catch (failure) {
-        if (!(failure instanceof ApiReadError) || failure.code !== 'cursor_expired') throw failure
-        ticket.signal.throwIfAborted()
-        ctx.navigationPhase.value = '正在恢复当前位置并继续…'
-        // Revalidate once by identity in the original frozen scope, then resume
-        // the user's original direction. Invalid/hidden anchors remain explicit.
-        const anchorId = !identity && difference ? ctx.currentWork.value!.id : target.id
-        invalidateOrdinaryReading()
-        ctx.ordinaryRankKnown.value = false
-        let rebased: CursorNeighbors | null = null
-        let fallbackNeighbors: CursorNeighbors | null = null
+      if (ctx.readingOrder.value === 'random') {
+        neighbors = await readRandomNeighborsWithRecovery(target.id, target.round ?? ctx.ordinaryRound.value, ticket.signal)
+      } else {
         try {
-          rebased = await ordinaryReading.readNeighbors(query, { id: anchorId }, undefined, ticket.signal)
-        } catch (anchorFailure) {
-          if (anchorId === target.id) throw anchorFailure
-          ticket.signal.throwIfAborted()
-          fallbackNeighbors = await ordinaryReading.readNeighbors(query, { id: target.id }, undefined, ticket.signal)
-        }
-        if (rebased) {
-          if (!identity && difference) {
-            const neighbor = rebased[direction]
-            if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
-            target = { id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id }
-            neighbors = await ordinaryReading.readNeighbors(query, target, rebased.generation, ticket.signal)
-          } else {
-            neighbors = rebased
+          neighbors = await ordinaryReading.readNeighbors(
+            query,
+            target,
+            target.cursor ? ctx.ordinaryNeighbors.value?.generation : undefined,
+            ticket.signal,
+            !identity && Math.abs(difference) === 1 && ctx.ordinaryCursor.value
+              ? { cursor: ctx.ordinaryCursor.value, direction }
+              : undefined,
+          )
+          if (
+            target.cursor &&
+            ctx.ordinaryNeighbors.value &&
+            neighbors.generation !== ctx.ordinaryNeighbors.value.generation &&
+            !neighbors.continuation_rebased
+          ) {
+            throw new ApiReadError('图库定位需要更新', 'cursor_expired')
           }
-        } else {
-          neighbors = fallbackNeighbors!
+        } catch (failure) {
+          if (!(failure instanceof ApiReadError) || failure.code !== 'cursor_expired') throw failure
+          ticket.signal.throwIfAborted()
+          ctx.navigationPhase.value = '正在恢复当前位置并继续…'
+          // Revalidate once by identity in the original frozen scope, then resume
+          // the user's original direction. Invalid/hidden anchors remain explicit.
+          const anchorId = !identity && difference ? ctx.currentWork.value!.id : target.id
+          invalidateOrdinaryReading()
+          ctx.ordinaryRankKnown.value = false
+          let rebased: CursorNeighbors | null = null
+          let fallbackNeighbors: CursorNeighbors | null = null
+          try {
+            rebased = await ordinaryReading.readNeighbors(query, { id: anchorId }, undefined, ticket.signal)
+          } catch (anchorFailure) {
+            if (anchorId === target.id) throw anchorFailure
+            ticket.signal.throwIfAborted()
+            fallbackNeighbors = await ordinaryReading.readNeighbors(query, { id: target.id }, undefined, ticket.signal)
+          }
+          if (rebased) {
+            if (!identity && difference) {
+              const neighbor = rebased[direction]
+              if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
+              target = { id: neighbor.work_id, cursor: neighbor.cursor, revision_id: neighbor.revision_id }
+              neighbors = await ordinaryReading.readNeighbors(query, target, rebased.generation, ticket.signal)
+            } else {
+              neighbors = rebased
+            }
+          } else {
+            neighbors = fallbackNeighbors!
+          }
         }
       }
       ctx.navigationPhase.value = '正在读取作品信息…'
@@ -243,25 +285,45 @@ export function createReaderController(ctx: ReaderControllerContext) {
       await displayReady
       if (!ticket.current()) return
       const previousMode = ctx.mode.value
+      const previousRound = ctx.ordinaryRound.value
+      const isRandom = ctx.readingOrder.value === 'random'
+      const resolvedIndex = isRandom ? (neighbors.work_index ?? index) : index
+      const nextRound = isRandom ? (neighbors.round ?? 0) : 0
+      if (isRandom && previousMode === 'reader' && nextRound > previousRound) {
+        ctx.message('新一轮随机阅览')
+      }
       ctx.currentWork.value = ctx.infoWork.value = detail
-      ctx.ordinaryIndex.value = ctx.desiredIndex.value = index
+      ctx.ordinaryIndex.value = ctx.desiredIndex.value = resolvedIndex
+      ctx.ordinaryRound.value = nextRound
+      if (isRandom) {
+        ctx.ordinaryRankKnown.value = true
+        if (neighbors.total !== undefined) {
+          ctx.total.value = neighbors.total
+          ctx.totalExact.value = true
+        }
+      } else if (neighbors.continuation_rebased) {
+        ctx.ordinaryRankKnown.value = false
+      }
       ctx.ordinaryNeighbors.value = neighbors
-      ctx.ordinaryCursor.value = neighbors.anchor_cursor
+      ctx.ordinaryCursor.value = isRandom ? null : neighbors.anchor_cursor
       ctx.cursorExpired.value = false
-      if (neighbors.continuation_rebased) ctx.ordinaryRankKnown.value = false
       ctx.readingEnded.value = false
       ctx.bookmarks.ingest(detail.id, detail.bookmark)
       ctx.bookmarks.refresh(detail.id)
-      ctx.initialAnchor.value = { work_id: detail.id, work_index: index, page: 0, index: 0, offset: 0 }
+      ctx.initialAnchor.value = { work_id: detail.id, work_index: resolvedIndex, page: 0, index: 0, offset: 0 }
       ctx.activePage.value = null
       ctx.currentAnchor.value = ctx.initialAnchor.value
       if (previousMode === 'feed') ctx.detailOrigin.value = 'feed'
-      if (ctx.detailOrigin.value === 'gallery') ctx.rememberGalleryAnchor(index, true)
+      if (ctx.detailOrigin.value === 'gallery' && (!isRandom || galleryEntry)) {
+        ctx.rememberGalleryAnchor(index, true)
+        ctx.galleryAnchor.value = index
+      } else if (!isRandom) {
+        ctx.galleryAnchor.value = index
+      }
       ctx.readerReset.value++
       ctx.mode.value = 'reader'
       ctx.section.value = 'library'
       ctx.filterOpen.value = false
-      ctx.galleryAnchor.value = index
       ctx.observeCatalogueData(detail.catalogue_revision)
       preloadAdjacent(neighbors)
       ctx.route(push && previousMode !== 'reader')
@@ -372,8 +434,80 @@ export function createReaderController(ctx: ReaderControllerContext) {
     }
   }
 
+  async function changeOrdinaryOrder(value: string) {
+    const order: ReadingOrder = value === 'random' ? 'random' : 'sequential'
+    if (order === ctx.readingOrder.value) return
+    const work = ctx.currentWork.value
+    if (!work || ctx.mode.value !== 'reader') {
+      ctx.readingOrder.value = order
+      try {
+        localStorage.setItem('pixiv-local-reading-order', order)
+      } catch {
+        /* optional preference */
+      }
+      return
+    }
+    const ticket = ctx.beginNavigation()
+    ctx.pending.value = true
+    ctx.error.value = ''
+    ctx.navigationPhase.value = '正在准备阅览顺序，当前画面会保留…'
+    ctx.setFailedNavigation(() => {
+      void changeOrdinaryOrder(value)
+    })
+    try {
+      invalidateOrdinaryReading()
+      const neighbors =
+        order === 'random'
+          ? await readRandomNeighborsWithRecovery(work.id, 0, ticket.signal)
+          : await ordinaryReading.readNeighbors(
+              ctx.scope.value,
+              { id: work.id, revision_id: work.revision_id },
+              undefined,
+              ticket.signal,
+            )
+      if (!ticket.current() || ctx.mode.value !== 'reader' || ctx.currentWork.value?.id !== work.id) return
+      ctx.readingOrder.value = order
+      try {
+        localStorage.setItem('pixiv-local-reading-order', order)
+      } catch {
+        /* optional preference */
+      }
+      ctx.ordinaryNeighbors.value = neighbors
+      if (order === 'random') {
+        ctx.ordinaryRankKnown.value = true
+        ctx.ordinaryIndex.value = ctx.desiredIndex.value = neighbors.work_index ?? 0
+        ctx.ordinaryRound.value = neighbors.round ?? 0
+        ctx.ordinaryCursor.value = null
+        if (neighbors.total !== undefined) {
+          ctx.total.value = neighbors.total
+          ctx.totalExact.value = true
+        }
+      } else {
+        ctx.ordinaryRankKnown.value = false
+        ctx.ordinaryRound.value = 0
+        ctx.ordinaryCursor.value = neighbors.anchor_cursor
+      }
+      ctx.cursorExpired.value = false
+      preloadAdjacent(neighbors)
+    } catch (failure) {
+      if (ticket.current()) ctx.message(failure instanceof Error ? failure.message : '切换顺序失败', true)
+    } finally {
+      if (ticket.current()) ctx.pending.value = false
+    }
+  }
+
   async function nextIdentity() {
     if (ctx.mode.value === 'reader' && ctx.currentWork.value) {
+      if (ctx.readingOrder.value === 'random' && ctx.readingVisit.value) {
+        const nearby = await ordinaryReading.readRandomNeighbors(
+          ctx.readingVisit.value.session_id,
+          ctx.currentWork.value.id,
+          ctx.ordinaryRound.value,
+          new AbortController().signal,
+        )
+        const chosen = nearby.next || nearby.previous
+        return chosen ? { id: chosen.work_id, round: chosen.round ?? ctx.ordinaryRound.value } : null
+      }
       const nearby = await readCursorNeighborsWithRebase(ctx.currentWork.value.id, ctx.ordinaryCursor.value || undefined)
       const chosen = nearby.next || nearby.previous
       return chosen ? { id: chosen.work_id, round: 0 } : null
@@ -396,7 +530,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
     }
     if (ctx.mode.value === 'reader') {
       ctx.ordinaryCursor.value = null
-      await openWork(ctx.ordinaryIndex.value, false, undefined, { id: next.id })
+      await openWork(ctx.ordinaryIndex.value, false, undefined, { id: next.id, round: next.round })
       return
     }
     await ctx.continueFeedAfterRemoval(next)
@@ -542,6 +676,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
     bookmarkPage,
     bookmarkSync,
     cancelInfoRequest,
+    changeOrdinaryOrder,
     clearOpeningKey,
     createOrdinaryLoader,
     hidden,
