@@ -3,9 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    tags:
+      - "v*"
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run heavy scale & reliability tests in addition to fast suite"
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -24,10 +32,10 @@ jobs:
         working-directory: app/frontend
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
@@ -42,16 +50,16 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
-  backend:
-    name: Backend (pytest on Python 3.12.13)
+  backend-fast:
+    name: Backend Fast (parallel pytest)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v10
         with:
           enable-cache: true
           cache-dependency-glob: app/requirements-lock.txt
@@ -60,14 +68,59 @@ jobs:
         shell: pwsh
         run: |
           uv venv --python 3.12.13 .venv
-          uv pip install --python .venv/Scripts/python.exe -r app/requirements-lock.txt pytest httpx
+          uv pip install --python .venv/Scripts/python.exe -r app/requirements-lock.txt pytest pytest-xdist httpx
 
       - name: Verify SQLite >= 3.51.3
         shell: pwsh
         run: |
           .venv\Scripts\python.exe -c "import sqlite3, sys; print('Python:', sys.version); print('SQLite:', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 51, 3), f'SQLite {sqlite3.sqlite_version} < 3.51.3'"
 
-      - name: Run pytest suite
+      - name: Run parallel fast suite
         working-directory: app
         shell: pwsh
-        run: ..\.venv\Scripts\python.exe -m pytest -q tests
+        run: |
+          ..\.venv\Scripts\python.exe -m pytest -n auto --dist loadfile -q tests `
+            --ignore=tests/test_v022_scale.py `
+            --ignore=tests/test_reading_query_scale.py `
+            --ignore=tests/test_settings_scale.py `
+            --ignore=tests/test_task_materialize_scale.py `
+            --ignore=tests/test_scalable_library_contract.py `
+            --ignore=tests/test_parallel_reliability_observation.py
+
+  backend-scale:
+    name: Backend Scale & Reliability (milestone/tag)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.full_suite)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          cache-dependency-glob: app/requirements-lock.txt
+
+      - name: Create Python 3.12.13 environment and install dependencies
+        shell: pwsh
+        run: |
+          uv venv --python 3.12.13 .venv
+          uv pip install --python .venv/Scripts/python.exe -r app/requirements-lock.txt pytest pytest-xdist httpx
+
+      - name: Verify SQLite >= 3.51.3
+        shell: pwsh
+        run: |
+          .venv\Scripts\python.exe -c "import sqlite3, sys; print('Python:', sys.version); print('SQLite:', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 51, 3), f'SQLite {sqlite3.sqlite_version} < 3.51.3'"
+
+      - name: Run parallel heavy suite
+        working-directory: app
+        shell: pwsh
+        run: |
+          ..\.venv\Scripts\python.exe -m pytest -n auto --dist loadfile -q `
+            tests/test_v022_scale.py `
+            tests/test_reading_query_scale.py `
+            tests/test_settings_scale.py `
+            tests/test_task_materialize_scale.py `
+            tests/test_scalable_library_contract.py `
+            tests/test_parallel_reliability_observation.py
