@@ -107,6 +107,12 @@ def run_tray(*, offline=False, instance=None):
     if offline:
         print("[tray] 离线模式：不登录 Pixiv，不启动自动检查")
 
+    reconcile = autostart.reconcile_on_startup()
+    if reconcile.get("action") == "updated":
+        print(f"[tray] 已自动续接开机自启动至当前版本: {reconcile['executable']}")
+    elif reconcile.get("action") == "error":
+        print(f"[tray] 续接开机自启动失败: {reconcile.get('reason', '')}")
+
     web_done = threading.Event()
     service_failed = threading.Event()
     icon = _create_icon()

@@ -121,3 +121,61 @@ def test_settings_startup_reads_and_writes_are_outside_database_sessions(startup
             assert client.patch('/api/settings', json={'autostart': False}).status_code == 422
     finally:
         database.close()
+
+
+def test_reconcile_on_startup_updates_same_directory_version_and_respects_boundaries(startup, tmp_path):
+    registry, process = startup
+    install_dir = tmp_path / 'folder with spaces'
+    old_exe = install_dir / 'PixivTracker_v0.2.1-test.5.exe'
+    new_exe = install_dir / 'PixivTracker_v0.2.2-test.1.exe'
+    process.executable = str(new_exe)
+
+    # Disabled stays disabled with zero writes.
+    assert autostart.reconcile_on_startup()['action'] == 'disabled'
+    assert not registry.writes
+
+    # Different directory is never hijacked.
+    other_dir = tmp_path / 'other-install' / 'PixivTracker_v0.2.1.exe'
+    registry.values['PixivTracker'] = f'"{other_dir}"'
+    assert autostart.reconcile_on_startup()['action'] == 'other_directory'
+    assert not registry.writes
+
+    # Non-PixivTracker filename in same directory is never hijacked.
+    unrelated = install_dir / 'HelperTool.exe'
+    registry.values['PixivTracker'] = f'"{unrelated}"'
+    assert autostart.reconcile_on_startup()['action'] == 'other_directory'
+    assert not registry.writes
+
+    # Same directory upgraded PixivTracker*.exe is seamlessly updated.
+    registry.values['PixivTracker'] = f'"{old_exe}"'
+    updated = autostart.reconcile_on_startup()
+    assert updated['action'] == 'updated'
+    assert registry.values['PixivTracker'] == f'"{new_exe.resolve()}"'
+    assert autostart.is_enabled()
+
+    # Drive-letter case differences are treated as unchanged.
+    upper_current = str(new_exe.resolve())
+    lower_drive = upper_current[0].lower() + upper_current[1:]
+    registry.values['PixivTracker'] = f'"{lower_drive}"'
+    registry.writes.clear()
+    assert autostart.reconcile_on_startup()['action'] == 'unchanged'
+    assert autostart.is_enabled()
+    assert not registry.writes
+
+
+@pytest.mark.parametrize('mode', ['source', 'offline', 'smoke', 'nonwindows'])
+def test_reconcile_on_startup_never_mutates_unsupported_modes(startup, tmp_path, mode):
+    registry, process = startup
+    install_dir = tmp_path / 'folder with spaces'
+    registry.values['PixivTracker'] = f'"{install_dir / "PixivTracker_v0.2.1.exe"}"'
+    process.executable = str(install_dir / 'PixivTracker_v0.2.2.exe')
+    if mode == 'source':
+        process.frozen = False
+    elif mode == 'offline':
+        process.argv.append('--offline')
+    elif mode == 'smoke':
+        process.argv.append('--smoke-test')
+    else:
+        process.platform = 'linux'
+    assert autostart.reconcile_on_startup()['action'] == 'unsupported'
+    assert not registry.writes
