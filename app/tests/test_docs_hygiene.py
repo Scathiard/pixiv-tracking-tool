@@ -8,9 +8,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
-ALLOWED_TOP_DIRS = {"spec", "decision", "proposal", "verification", "需求池", "research"}
-ALLOWED_TOP_FILES = {"版本路线图.md", "Github规范.md", "工作流.md", "BUG列表.md"}
-ALLOWED_DOC_TYPES = {"spec", "decision", "proposal", "backlog", "verification", "guide", "buglist", "research"}
+ALLOWED_TOP_DIRS = {"spec", "decision"}
+ALLOWED_TOP_FILES = {"Github规范.md", "工作流.md", "工作流.canvas"}
+ALLOWED_DOC_TYPES = {"spec", "decision", "guide"}
 
 _FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
