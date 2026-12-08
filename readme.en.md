@@ -8,10 +8,10 @@ A local-first third-party Pixiv archiving and viewing tool for Windows. It autom
 
 - **Artist Tracking & Incremental Checks**: Follow artists by Pixiv ID, name, or profile URL, with scheduled background checks, manual refreshes, per-artist pause/resume, and single-work import.
 - **Complete Archiving & Deletion Preservation**: Downloads full-resolution illustrations, multi-page manga, and ugoira (preserving original frame archives and per-frame timings alongside playable previews). Records metadata/image revisions and never deletes locally archived files if an artist later removes or hides a work on Pixiv.
-- **Local Gallery & Multi-Dimensional Filtering**: Browse via infinite scroll or pagination, filter by artist, work type, date range, tags, age rating, keywords, or hidden status, and read saved captions locally.
-- **Detail & Stream Readers**: The detail reader displays images at natural aspect ratios with double-click/pinch zoom and prev/next navigation; a dedicated stream reader provides vertical continuous reading and shuffled playback across filtered scopes.
-- **Bookmark Sync Isolated from Local Cleanup**: Bookmark toggles sync directly with your Pixiv account, whereas hiding works or deleting files affects only local storage and never modifies your Pixiv bookmarks or follows.
-- **Windows Tray & LAN / Mobile Access**: Runs as a single-instance background tray app listening on port `1919` by default, accessible from mobile browsers over LAN or Tailscale, with built-in storage relocation and file integrity verification.
+- **Local Gallery & Multi-Dimensional Filtering**: Browse via infinite scroll or pagination, filter by artist, work type, date range, tags, star rating, age rating, keywords, or hidden status, save custom scopes to the sidebar, and load saved captions, tags, and translations quickly.
+- **Detail & Stream Readers**: The detail reader displays images at natural aspect ratios with double-click/pinch zoom, prev/next navigation, star rating, and dual-track return navigation; a dedicated stream reader provides vertical continuous reading and shuffled playback across filtered scopes; both support configurable thumbnail underlays over slow links and left/right-hand layouts.
+- **Bookmark Sync Isolated from Local Cleanup**: Bookmark toggles sync directly with your Pixiv account with three-state confirmation, whereas star ratings, hiding works, or deleting files affect only local storage and never modify your Pixiv bookmarks or follows.
+- **Windows Tray & LAN / Mobile Access**: Runs as a single-instance background tray app with optional Windows autostart, quiet shutdown, and port `1919` listening by default, tuned for mobile browsers over LAN or Tailscale, with native folder selection, storage relocation, and integrity verification.
 
 ## Quick Start
 

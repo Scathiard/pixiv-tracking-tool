@@ -1,5 +1,35 @@
 # 更新日志 / Changelog
 
+## 0.2.1
+
+### 简体中文
+
+- 新增本地作品星级评分（`0..5` 星）与按星级排序，支持在详情、流式底栏与简介面板中直接评分。
+- 新增侧栏自定义图库范围，可将任意筛选与排序组合保存为常驻入口、重命名及调整顺序。
+- 新增阅览器「左右手模式」切换，在设置页与阅览顶栏均可一键切换；普通详情固定保留「左上一件、右下一件」方向，仅将收藏与评分控件移至顺手一侧。
+- 新增远程/弱网看图原图慢加载缩略图垫底显示，默认延迟 `300ms` 且可在设置「界面」中按需调节（`0–5000ms`），原图载入后自动撤除垫底。
+- 新增 Windows 打包版开机自启动开关（可在托盘菜单与设置页控制），并为设置页卡片标题补齐「？」说明气泡。
+- 升级 Pixiv 红心收藏双向同步逻辑：严格区分已确认收藏、已确认未收藏与过渡待核对状态；切回前台自动增量拉取主站近期收藏并缩短重访核对冷却，修复外部重收藏回本地未即时刷新与详情旧缓存覆盖问题。
+- 新增持久化标签与官方译名目录快照，消除大型图库启动后首次打开筛选面板的等待延迟。
+- 优化详情返回定位规则，顶部固定返回默认首页，详情内入口及鼠标侧键/手势返回保留原有筛选、页码与滚动位置。
+- 优化高速滚动及跨网段（如 Tailscale）弱网浏览体验：图库快滚期间分页请求高优先级让路并及时取消离开视口的缩略图传输；流式阅览中后台与邻近槽位暂停未完成的原图连接，并缩短无缩略图页面等待上限与支持续页自动重试。
+- 改用 Windows 原生目录选择器并精简打包依赖，大幅缩小单文件程序体积；托盘退出改为静默收口，不再弹出额外系统通知。
+- 增加连续多轮检查网络断联时的自动停更止损提示；修复部分系统环境下 `.webp` 等媒体文件缺少显式 MIME 类型及动图补齐检查重复停滞的问题。
+
+### English
+
+- Added local `0–5` star ratings and rating-based sorting, editable directly from the detail toolbar, stream bar, and work info drawer.
+- Added custom saved library scopes in the sidebar to pin, rename, and reorder filtered views.
+- Added a left/right-hand mode toggle in Settings and reader top bars; the detail reader preserves fixed left-previous / right-next navigation while mirroring bookmark and rating controls.
+- Added a configurable thumbnail underlay (`300ms` default, `0–5000ms` adjustable in Settings) when originals load slowly over remote links, clearing automatically once the original finishes loading.
+- Added a Windows autostart toggle for the packaged executable (via tray menu and Settings) along with explanatory `?` tooltips across Settings cards.
+- Upgraded two-way Pixiv bookmark synchronization with strict three-state confirmation, foreground incremental bookmark sync, and shorter revisit cooldowns so external bookmark changes reflect reliably without stale detail caches overriding server state.
+- Added persisted tag and translation snapshots to eliminate cold-start wait times when opening the filter drawer on large libraries.
+- Refined dual-track return navigation from detail view: top chrome returns home cleanly while in-reader navigation, browser back, and swipe-back preserve prior filters, page, and scroll position.
+- Improved fast scrolling and cross-network (e.g., Tailscale) browsing over HTTP/1.1 by prioritizing pagination/navigation metadata, aborting offscreen thumbnail loads, suspending unfinished originals in inactive stream slots, bounding non-preview stream waits, and auto-retrying transient page extensions.
+- Switched folder selection to native Windows dialogs with streamlined runtime dependencies for a smaller standalone executable, and made tray shutdown silent without extra desktop toast notifications.
+- Added automatic stop-loss handling after repeated offline/unreachable artist check rounds, and fixed explicit image MIME responses (including `.webp`) and ugoira reconcile retry stalls.
+
 ## 0.2.0
 
 ### 简体中文
