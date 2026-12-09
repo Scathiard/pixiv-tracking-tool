@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing version tag to build and draft (e.g. v0.2.2)"
+        description: "Existing version tag to build and draft (e.g. v0.2.3 or v0.2.3-test.2)"
         required: true
         type: string
 
@@ -30,14 +30,28 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { $env:GITHUB_REF_NAME }
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)(?:-test\.(\d+))?$') {
+            throw "Invalid release tag format '$tag' (expected vX.Y.Z or vX.Y.Z-test.N)"
+          }
+          $tagBase = $Matches[1]
+          $testNumber = $Matches[2]
+          $channel = if ($testNumber) { "test" } else { "stable" }
+          $prerelease = if ($testNumber) { "true" } else { "false" }
           $srcVersion = (Get-Content app/src/version.py -Raw) -match '__version__\s*=\s*"([^"]+)"'
           if (-not $srcVersion) { throw "Could not read __version__ from app/src/version.py" }
           $ver = $Matches[1]
-          if ($tag -ne "v$ver") {
-            throw "Git tag '$tag' does not match app/src/version.py (__version__ = '$ver')"
+          if ($tagBase -ne $ver) {
+            throw "Git tag '$tag' (base '$tagBase') does not match app/src/version.py (__version__ = '$ver')"
           }
+          $exeName = if ($channel -eq "test") { "PixivTracker_$tag.exe" } else { "PixivTracker_v$ver.exe" }
+          $relExePath = if ($channel -eq "test") { "test\$tag\$exeName" } else { "stable\PixivTracker - v$ver\$exeName" }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "test_number=$testNumber" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "rel_exe_path=$relExePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
@@ -83,13 +97,16 @@ jobs:
         run: |
           $outRoot = Join-Path $env:RUNNER_TEMP "release"
           $workRoot = Join-Path $env:RUNNER_TEMP "work"
-          ..\.venv\Scripts\python.exe build_release.py --channel stable --skip-frontend --frontend-dist frontend/dist --output-root $outRoot --work-root $workRoot
+          if ("${{ steps.meta.outputs.channel }}" -eq "test") {
+            ..\.venv\Scripts\python.exe build_release.py --channel test --test-number ${{ steps.meta.outputs.test_number }} --skip-frontend --frontend-dist frontend/dist --output-root $outRoot --work-root $workRoot
+          } else {
+            ..\.venv\Scripts\python.exe build_release.py --channel stable --skip-frontend --frontend-dist frontend/dist --output-root $outRoot --work-root $workRoot
+          }
 
       - name: Run isolated --smoke-test on built EXE
         shell: pwsh
         run: |
-          $ver = "${{ steps.meta.outputs.version }}"
-          $exe = Join-Path $env:RUNNER_TEMP "release\stable\PixivTracker - v$ver\PixivTracker_v$ver.exe"
+          $exe = Join-Path $env:RUNNER_TEMP ("release\" + "${{ steps.meta.outputs.rel_exe_path }}")
           if (-not (Test-Path $exe)) { throw "Built EXE not found: $exe" }
           $smokeData = Join-Path $env:RUNNER_TEMP "smoke-data"
           New-Item -ItemType Directory -Force -Path $smokeData | Out-Null
@@ -104,14 +121,22 @@ jobs:
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           $tag = "${{ steps.meta.outputs.tag }}"
-          $exe = Join-Path $env:RUNNER_TEMP "release\stable\PixivTracker - v$ver\PixivTracker_v$ver.exe"
+          $exeName = "${{ steps.meta.outputs.exe_name }}"
+          $prerelease = "${{ steps.meta.outputs.prerelease }}" -eq "true"
+          $exe = Join-Path $env:RUNNER_TEMP ("release\" + "${{ steps.meta.outputs.rel_exe_path }}")
           $size = "{0:N0}" -f (Get-Item $exe).Length
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
-          $pattern = "(?ms)^## $([regex]::Escape($ver))\r?\n(.*?)(?=^## |\z)"
-          if ($changelog -match $pattern) { $section = $Matches[1].Trim() } else { $section = "PixivTracker $tag" }
-          $notes = "$section`n`n---`n`n- **Single-file Windows EXE**: ``PixivTracker_v$ver.exe`` ($size bytes)`n- **SHA-256**: ``$sha``"
+          if ($prerelease) {
+            $section = "PixivTracker $tag (Pre-release 测试版)"
+          } else {
+            $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
+            $pattern = "(?ms)^## $([regex]::Escape($ver))\r?\n(.*?)(?=^## |\z)"
+            if ($changelog -match $pattern) { $section = $Matches[1].Trim() } else { $section = "PixivTracker $tag" }
+          }
+          $notes = "$section`n`n---`n`n- **Single-file Windows EXE**: ``$exeName`` ($size bytes)`n- **SHA-256**: ``$sha``"
           [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
-          gh release create $tag $exe --draft --title "PixivTracker $tag" --notes-file $notesFile
+          $args = @("release", "create", $tag, $exe, "--draft", "--title", "PixivTracker $tag", "--notes-file", $notesFile)
+          if ($prerelease) { $args += "--prerelease" }
+          gh @args
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

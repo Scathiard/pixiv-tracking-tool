@@ -9,6 +9,13 @@ def main():
         except Exception:
             traceback.print_exc()
             return 1
+    if "--apply-update" in sys.argv:
+        try:
+            from src.updater import run_apply_update
+            return run_apply_update(sys.argv[1:])
+        except Exception:
+            traceback.print_exc()
+            return 1
     instance = None
     lifecycle = None
     diagnostics = None
@@ -29,6 +36,8 @@ def main():
             # few records remain enabled when detailed diagnostics are off.
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             sys.stdout = sys.stderr = open_stdio_log(DATA_DIR / "tracker.log")
+            from src.updater import cleanup_stale_updates
+            cleanup_stale_updates(DATA_DIR)
             lifecycle.start(DATA_DIR, build=__build__, version=__version__)
             if DIAGNOSTIC_BUILD or "--diagnostic" in sys.argv:
                 diagnostics.start(DATA_DIR, build=__build__, version=__version__)

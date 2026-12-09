@@ -61,6 +61,8 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
     from .core.startup_upgrade import StartupUpgrade
     from .routes.upgrade_api import create_upgrade_router
     from .routes.diagnostic_api import create_diagnostic_router
+    from .routes.update_api import create_update_router
+    from .updater import AppUpdater
 
     def default_runtime():
         path = _cfg.DATA_DIR / "pixiv_tracker.db"
@@ -129,6 +131,14 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
                 start_scheduler(current)
             if authenticate and current.client is None and not application.state.stopping:
                 application.state.auth_task = asyncio.create_task(connect())
+            updater = AppUpdater(
+                current.database,
+                _cfg.DATA_DIR,
+                port_getter=lambda: _cfg.LISTENING_PORT or _cfg.PORT,
+                shutdown_callback=request_shutdown,
+            )
+            application.state.updater = updater
+            updater.start_auto_check()
             application.state.startup_upgrade.ready()
         except UpgradeRecoveryRequired as error:
             application.state.upgrade_required = True
@@ -155,6 +165,10 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
                 # its lease before this process exits.
                 await asyncio.gather(upgrade_task, return_exceptions=True)
             current = application.state.runtime
+            updater = getattr(application.state, "updater", None)
+            if updater is not None:
+                updater.stop()
+            application.state.updater = None
             if current is not None:
                 current.request_stop(cancel_remote=True)
             if schedule:
@@ -188,6 +202,7 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
         docs_url=None if release else "/docs", redoc_url=None if release else "/redoc",
         openapi_url=None if release else "/openapi.json")
     application.state.runtime = None
+    application.state.updater = None
     application.state.stopping = False
     application.state.auth_task = None
     application.state.login_error = None
@@ -292,6 +307,7 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
             progress.end_maintenance()
 
     application.include_router(create_router(current_runtime))
+    application.include_router(create_update_router(lambda: getattr(application.state, "updater", None)))
     application.include_router(create_pages(current_runtime, templates, _cfg, switch_root=switch_root))
 
     @application.get("/api/status")
