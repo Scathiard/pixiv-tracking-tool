@@ -7,6 +7,7 @@ import Icon from './Icon.vue'
 import BookmarkButton from './BookmarkButton.vue'
 import TagLabel from './TagLabel.vue'
 import StarRating from './StarRating.vue'
+import MediaScrubber from './MediaScrubber.vue'
 import HandModeButton from './HandModeButton.vue'
 import RestrictionBadge from './RestrictionBadge.vue'
 
@@ -16,7 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   rate: [workId: number, stars: number]; back: []; order: [value: string]; artist: [id: number]; manage: []; tag: [tag: string]
-  navigate: [delta: number]; message: [text: string]; retry: []; cancel: []; panel: [open: boolean]
+  navigate: [delta: number]; scrub: [page: number]; scrubEnd: [page: number]; message: [text: string]; retry: []; cancel: []; panel: [open: boolean]
 }>()
 const detail = ref<WorkDetail | null>(null), artist = ref<Artist | null>(null)
 const metadataError = ref(''), opened = ref(false), avatarFailed = ref(false)
@@ -158,17 +159,23 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
     <div v-if="activity.phase || activity.error" class="stream-activity" role="status">
       <span>{{ activity.error || activity.phase }}</span><button v-if="activity.error" @click="emit('retry')">重试</button><button @click="emit('cancel')">取消</button>
     </div>
-    <footer class="stream-dock" :inert="opened || inactive ? true : undefined">
-      <button class="stream-avatar" aria-label="查看画师全部作品" :title="page?.artist_name" :disabled="!page" @click="page && emit('artist', page.artist_id)">
-        <img v-if="artist?.avatar && !avatarFailed" :src="artist.avatar" alt="" @error="avatarFailed = true"><Icon v-else name="artists" />
-      </button>
-      <button ref="trigger" class="stream-caption-trigger" aria-label="展开作品简介" :aria-expanded="opened" aria-controls="stream-caption-sheet" :disabled="!page" @click="open"
-        @pointerdown="startDrag($event, 'open')" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag">
-        <strong>{{ page?.artist_name || '流式阅览' }}<Icon name="down" /></strong><span>{{ page?.title }}<template v-if="page"> · {{ caption }}</template></span>
-      </button>
-      <StarRating v-if="page" :rating="rating" :busy="ratingBusy" @change="emit('rate', page!.work_id, $event)" />
-      <BookmarkButton v-if="page" :key="page.work_id" :work-id="page.work_id" :initial="page.bookmark" @message="emit('message', $event)" />
-    </footer>
+    <div class="stream-bottom" :inert="opened || inactive ? true : undefined">
+      <div v-if="page && page.page_count > 1" class="stream-scrubber">
+        <MediaScrubber :value="page.page" :total="page.page_count" label="流式作品页码进度"
+          @scrub="emit('scrub', $event)" @scrub-end="emit('scrubEnd', $event)" />
+      </div>
+      <footer class="stream-dock">
+        <button class="stream-avatar" aria-label="查看画师全部作品" :title="page?.artist_name" :disabled="!page" @click="page && emit('artist', page.artist_id)">
+          <img v-if="artist?.avatar && !avatarFailed" :src="artist.avatar" alt="" @error="avatarFailed = true"><Icon v-else name="artists" />
+        </button>
+        <button ref="trigger" class="stream-caption-trigger" aria-label="展开作品简介" :aria-expanded="opened" aria-controls="stream-caption-sheet" :disabled="!page" @click="open"
+          @pointerdown="startDrag($event, 'open')" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag">
+          <strong>{{ page?.artist_name || '流式阅览' }}<Icon name="down" /></strong><span>{{ page?.title }}<template v-if="page"> · {{ caption }}</template></span>
+        </button>
+        <StarRating v-if="page" :rating="rating" :busy="ratingBusy" @change="emit('rate', page!.work_id, $event)" />
+        <BookmarkButton v-if="page" :key="page.work_id" :work-id="page.work_id" :initial="page.bookmark" @message="emit('message', $event)" />
+      </footer>
+    </div>
       <div v-if="presented" class="stream-sheet-overlay" :class="{'is-dragging': dragging}" :style="overlayStyle" @click.self="close()">
         <section id="stream-caption-sheet" ref="sheet" class="stream-sheet" :style="{transform: `translateY(${sheetOffset}px)`}" role="dialog" aria-modal="true" aria-label="作品简介" data-no-navigation @keydown="key">
           <button class="stream-sheet-handle" aria-label="拖动或点击收起作品简介" @click="handleClick"
@@ -195,7 +202,11 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
 .stream-canvas { position: relative; min-height: 0; min-width: 0; overflow: hidden; }
 .stream-rating { position: absolute; top: 12px; left: 28px; z-index: 2; pointer-events: none; }
 .stream-finished { height: 100%; display: grid; place-content: center; text-align: center; gap: 16px; }
-.stream-dock { display: flex; gap: 12px; align-items: center; padding: 12px max(20px,calc((100% - 900px)/2)) calc(12px + var(--bottom-safe-inset)); background: var(--bg); min-width: 0; }
+.stream-bottom { position: relative; z-index: 6; background: var(--bg); overflow: visible; }
+.stream-scrubber { padding: 4px max(20px,calc((100% - 900px)/2)) 0; border-top: 1px solid var(--line); }
+.stream-scrubber :deep(.media-scrubber) { height: 34px; }
+.stream-scrubber :deep(.scrubber-track-hit) { height: 34px; }
+.stream-dock { display: flex; gap: 12px; align-items: center; padding: 12px max(20px,calc((100% - 900px)/2)) calc(12px + var(--bottom-safe-inset)); background: var(--bg); min-width: 0; overflow: visible; }
 .hand-left .stream-dock { flex-direction: row-reverse; }
 .hand-left .stream-caption-trigger { text-align: right; }
 .hand-left .stream-caption-trigger strong { justify-content: flex-end; }
@@ -230,6 +241,7 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
   .stream-top { padding: 0 16px; gap: 6px; }
   .stream-top select { max-width: 76px; }
   .stream-back { font-size: 12px; gap: 3px; }
+  .stream-scrubber { padding: 4px 16px 0; }
   .stream-dock { padding: 10px 16px calc(10px + var(--bottom-safe-inset)); gap: 10px; }
   .stream-details { padding: 16px 20px 24px; }
 }

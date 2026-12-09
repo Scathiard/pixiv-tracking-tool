@@ -156,14 +156,15 @@ button,input,select,.card-picture{transition:background-color .18s ease,color .1
 .stream-head{max-width:960px;padding:13px 22px 10px;border-bottom:0}
 .stream-head h1{font-size:15px;font-weight:600}
 .stream-head p{font-size:11px}
-.reading-toolbar{--reader-nav-width:96px;z-index:12;left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:min(520px,calc(100% - 24px));max-width:calc(100% - 24px);height:auto;min-height:49px;padding:3px 5px;border:1px solid var(--line);border-radius:7px;background:var(--surface);box-shadow:0 8px 30px var(--shadow)}
-.reading-toolbar-inner{display:grid;grid-template-columns:var(--reader-nav-width) minmax(0,1fr) 44px var(--reader-nav-width);width:100%;max-width:100%;gap:6px}
-.reading-toolbar.is-detail .reading-toolbar-inner{grid-template-columns:var(--reader-nav-width) minmax(0,1fr) auto 44px var(--reader-nav-width)}
+.reading-toolbar{--reader-nav-width:96px;z-index:12;left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:min(520px,calc(100% - 24px));max-width:calc(100% - 24px);height:auto;min-height:49px;padding:3px 5px;border:1px solid var(--line);border-radius:7px;background:var(--surface);box-shadow:0 8px 30px var(--shadow);overflow:visible}
+.reading-toolbar-inner{display:grid;grid-template-columns:var(--reader-nav-width) minmax(0,1fr) 44px var(--reader-nav-width);width:100%;max-width:100%;gap:6px;overflow:visible}
+.reading-toolbar.is-detail .reading-toolbar-inner{grid-template-columns:var(--reader-nav-width) 44px minmax(0,1fr) 44px var(--reader-nav-width)}
 .hand-left .reading-toolbar-inner{grid-template-columns:var(--reader-nav-width) 44px minmax(0,1fr) var(--reader-nav-width)}
 .hand-left .reading-toolbar-inner .reader-nav-prev{order:1}
 .hand-left .reading-toolbar-inner .bookmark-button{order:2}
-.hand-left .reading-toolbar-inner .star-rating{order:3}
-.hand-left .reading-toolbar-inner .reading-counter{order:4}
+.hand-left .reading-toolbar-inner .reading-center{order:3}
+.hand-left .reading-toolbar-inner .reading-counter{order:3}
+.hand-left .reading-toolbar-inner .star-rating{order:4}
 .hand-left .reading-toolbar-inner .reader-nav-next{order:5}
 .settings-card h3{display:flex;align-items:center;gap:7px}
 .reading-toolbar .reading-counter{min-width:0;padding-inline:4px;text-align:center}

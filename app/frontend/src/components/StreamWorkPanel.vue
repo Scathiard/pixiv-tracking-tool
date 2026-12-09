@@ -125,6 +125,29 @@ function stepPage(direction: number) {
   if (selected.page + direction < 0 || selected.page + direction >= selected.page_count) emit('navigate', Math.sign(direction))
   else void jump(selected.index + Math.sign(direction))
 }
+function hasLoadedPage(pageZeroBased: number): boolean {
+  return pages.value.some(page => page.page === pageZeroBased)
+}
+function scrubToPage(pageZeroBased: number) {
+  if (!props.active || props.inactive) return
+  const base = current()?.page || pages.value[0]
+  if (!base) return
+  const targetPage = Math.max(0, Math.min(base.page_count - 1, Math.round(pageZeroBased)))
+  const local = pages.value.findIndex(page => page.page === targetPage)
+  if (local >= 0) {
+    const page = pages.value[local]!
+    intent.cancel(); stopRefresh(); targetIndex = null; loading.value = false; switching.value = false; restoring = false; error.value = ''
+    virtual.value.scrollToIndex(local, {align: 'start'})
+    lastAnchor = {work_id: page.work_id, page: page.page, offset: 0, index: page.index, work_index: page.work_index}
+    focusedIndex.value = page.index
+    emit('focus', page, lastAnchor)
+    queueRefresh()
+    extendIfNeeded()
+    return
+  }
+  const origin = base.index - base.page
+  void jump(origin + targetPage, 0, false)
+}
 async function extend(direction: number) {
   if (!props.active || props.inactive || loading.value || restoring || !pages.value.length || refreshController) return
   const first = pages.value[0]!, last = pages.value.at(-1)!
@@ -294,7 +317,7 @@ onBeforeUnmount(() => {
   destroyed = true; intent.cancel(); stopRefresh(); adjacentPreload?.abort(); observer?.disconnect(); cancelAnimationFrame(frame)
   document.removeEventListener('visibilitychange', visibilityChanged); window.removeEventListener('archive-updated', archiveUpdated)
 })
-defineExpose({readAnchor, snapshot, atEdge, nudgeExtend, jump, rebase, firstScreen, stepPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
+defineExpose({readAnchor, snapshot, atEdge, nudgeExtend, jump, hasLoadedPage, scrubToPage, rebase, firstScreen, stepPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
 </script>
 <template>
   <div class="stream-work-panel">
