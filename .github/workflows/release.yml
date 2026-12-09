@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-draft:
+    name: Build Windows EXE & Create Draft Release
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify tag matches app/src/version.py
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $srcVersion = (Get-Content app/src/version.py -Raw) -match '__version__\s*=\s*"([^"]+)"'
+          if (-not $srcVersion) { throw "Could not read __version__ from app/src/version.py" }
+          $ver = $Matches[1]
+          if ($tag -ne "v$ver") {
+            throw "Git tag '$tag' does not match app/src/version.py (__version__ = '$ver')"
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: app/frontend
+        run: npm ci
+
+      - name: Run frontend unit tests
+        working-directory: app/frontend
+        run: npm test
+
+      - name: Type-check and build frontend
+        working-directory: app/frontend
+        run: npm run build
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: app/requirements-lock.txt
+
+      - name: Create Python 3.12.13 environment and install dependencies
+        shell: pwsh
+        run: |
+          uv venv --python 3.12.13 .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python .venv/Scripts/python.exe -r app/requirements-lock.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify SQLite >= 3.51.3
+        shell: pwsh
+        run: |
+          .venv\Scripts\python.exe -c "import sqlite3, sys; print('Python:', sys.version); print('SQLite:', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 51, 3), f'SQLite {sqlite3.sqlite_version} < 3.51.3'"
+
+      - name: Build single-file Windows EXE
+        working-directory: app
+        shell: pwsh
+        run: |
+          $outRoot = Join-Path $env:RUNNER_TEMP "release"
+          $workRoot = Join-Path $env:RUNNER_TEMP "work"
+          ..\.venv\Scripts\python.exe build_release.py --channel stable --skip-frontend --frontend-dist frontend/dist --output-root $outRoot --work-root $workRoot
+
+      - name: Run isolated --smoke-test on built EXE
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $exe = Join-Path $env:RUNNER_TEMP "release\stable\PixivTracker - v$ver\PixivTracker_v$ver.exe"
+          if (-not (Test-Path $exe)) { throw "Built EXE not found: $exe" }
+          $smokeData = Join-Path $env:RUNNER_TEMP "smoke-data"
+          New-Item -ItemType Directory -Force -Path $smokeData | Out-Null
+          $env:DATA_ROOT = $smokeData
+          & $exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
+
+      - name: Create Draft GitHub Release with single EXE asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exe = Join-Path $env:RUNNER_TEMP "release\stable\PixivTracker - v$ver\PixivTracker_v$ver.exe"
+          $size = "{0:N0}" -f (Get-Item $exe).Length
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $pattern = "(?ms)^## $([regex]::Escape($ver))\r?\n(.*?)(?=^## |\z)"
+          if ($changelog -match $pattern) { $section = $Matches[1].Trim() } else { $section = "PixivTracker $tag" }
+          $notes = "$section`n`n---`n`n- **Single-file Windows EXE**: ``PixivTracker_v$ver.exe`` ($size bytes)`n- **SHA-256**: ``$sha``"
+          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          gh release create $tag $exe --draft --title "PixivTracker $tag" --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
