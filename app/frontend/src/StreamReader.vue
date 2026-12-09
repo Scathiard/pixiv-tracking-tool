@@ -335,7 +335,7 @@ onBeforeUnmount(() => {
   mounted = false; initialIntent.cancel(); stopMotion(); stopCandidates(); observer?.disconnect()
   document.removeEventListener('visibilitychange', visibilityChanged); window.removeEventListener('archive-updated', archiveUpdated)
 })
-defineExpose({readAnchor: () => panel()?.readAnchor() || null, jump, navigateWork, stepPage: (direction: number) => panel()?.stepPage(direction),
+defineExpose({readAnchor: () => panel()?.readAnchor() || null, jump, hasLoadedPage: (page: number) => panel()?.hasLoadedPage(page) ?? false, scrubToPage: (page: number) => { panel()?.scrubToPage(page) }, navigateWork, stepPage: (direction: number) => panel()?.stepPage(direction),
   cancel, retry, scrollBy: (delta: number) => panel()?.scrollBy(delta)})
 </script>
 <template>

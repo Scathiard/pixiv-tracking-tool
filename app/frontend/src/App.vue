@@ -24,7 +24,9 @@ import UpgradeView, { type StartupStatus } from './views/UpgradeView.vue'
 import BookmarkButton from './components/BookmarkButton.vue'
 import TagLabel from './components/TagLabel.vue'
 import StarRating from './components/StarRating.vue'
+import MediaScrubber from './components/MediaScrubber.vue'
 import HandModeButton from './components/HandModeButton.vue'
+import { createLiveScrubController } from './state/scrubber'
 import { readerHand } from './state/handMode'
 import { scopeQuery, type SavedScope } from './state/savedScopes'
 import RestrictionBadge from './components/RestrictionBadge.vue'
@@ -231,6 +233,11 @@ const { cancelNavigation, checkForNewWorks, initialize, message, navigate, retry
 
 const stopBookmarkMessages = onBookmarkMessage(result => message(result.text, result.kind === 'error'))
 let stopViewport: (() => void) | undefined
+const pageScrubber = createLiveScrubController({
+  isCached: page => reader.value?.hasLoadedPage(page) ?? false,
+  navigate: page => { reader.value?.scrubToPage(page) },
+  remoteDebounceMs: 120,
+})
 
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
@@ -292,13 +299,15 @@ watch(() => {
   if (changed) readerCtrl.invalidateOrdinaryReading()
 }, {flush: 'sync'})
 watch([scope, section, mode, pending, readingOrder, () => readerActivity.value.phase, () => activePage.value?.work_id, () => currentWork.value?.id], () => feedCtrl.queueRandomWarm(), {flush: 'post'})
-watch(sessionKey, key => { if (streamInitialOpening.value?.sessionKey !== key) streamInitialOpening.value = null })
+watch(sessionKey, key => { pageScrubber.cancel(); if (streamInitialOpening.value?.sessionKey !== key) streamInitialOpening.value = null })
+watch([() => currentWork.value?.id, () => activePage.value?.work_id], () => pageScrubber.cancel())
 
 onMounted(() => {
   stopViewport = observeVisibleViewport()
   void lifecycle.mount()
 })
 onBeforeUnmount(() => {
+  pageScrubber.cancel()
   stopViewport?.()
   disposeFilterCatalogue()
   stopBookmarkMessages()
@@ -336,7 +345,7 @@ onBeforeUnmount(() => {
           </main></div>
       </template>
       <template v-else><main class="reader-layout" :class="{'stream-layout': mode === 'feed'}" :inert="mobileMenuOpen ? true : undefined">
-        <StreamChrome v-if="mode === 'feed'" :page="activePage" :rating="activePage && (recentRatings.get(activePage.work_id) ?? activePage.rating ?? 0) || 0" :rating-busy="!!activePage && ratingSaves.has(activePage.work_id)" @rate="rateWork" :order="readingOrder" :total="total" :total-exact="totalExact" :ordinal-known="flowOrdinalKnown" :activity="readingActivity" :ended="readingEnded" :inactive="infoOpen" @back="gallery()" @order="changeReadingOrder" @artist="openArtistGallery" @tag="tagFilter" @manage="activePage && managePage(activePage)" @navigate="navigate" @message="message($event, true)" @retry="retryReading" @cancel="error = ''; cancelNavigation()" @panel="streamPanelOpen = $event">
+        <StreamChrome v-if="mode === 'feed'" :page="activePage" :rating="activePage && (recentRatings.get(activePage.work_id) ?? activePage.rating ?? 0) || 0" :rating-busy="!!activePage && ratingSaves.has(activePage.work_id)" @rate="rateWork" :order="readingOrder" :total="total" :total-exact="totalExact" :ordinal-known="flowOrdinalKnown" :activity="readingActivity" :ended="readingEnded" :inactive="infoOpen" @back="gallery()" @order="changeReadingOrder" @artist="openArtistGallery" @tag="tagFilter" @manage="activePage && managePage(activePage)" @navigate="navigate" @scrub="pageScrubber.scrub($event)" @scrub-end="pageScrubber.commit($event)" @message="message($event, true)" @retry="retryReading" @cancel="error = ''; cancelNavigation()" @panel="streamPanelOpen = $event">
           <StreamReader ref="reader" :loader="streamSource.loader" :prepare-neighbor="streamSource.prepareNeighbor" :commit-source="streamSource.commit" :preload-paused="pending" :initial-opening="streamInitialOpening" :session-key="sessionKey" :initial="initialAnchor" :inactive="streamPanelOpen || infoOpen || removePrompt" @focus="focused" @activity="readerActivity = $event" @recover="recoverFeed" @navigate="navigate" />
         </StreamChrome>
         <div v-if="mode !== 'feed' && readingEnded" class="empty reading-finished"><p>已到当前范围末尾</p><button @click="gallery()">返回图库</button></div><div v-if="mode !== 'feed'" class="reader-stage"><Transition name="work"><PageReader v-if="!readingEnded" :key="sessionKey" ref="reader" mode="reader" :loader="loader" :session-key="sessionKey" :initial="initialAnchor" :inactive="!!zoomPage" @focus="focused" @activity="readerActivity = $event" @recover="recoverFeed" @navigate="navigate" @artist="openArtistGallery" @zoom="zoomPage = $event" @bookmark="bookmarkPage" @manage="managePage">
@@ -352,8 +361,12 @@ onBeforeUnmount(() => {
           <div class="reading-toolbar-inner">
             <template v-if="mode === 'reader'">
               <button class="softbtn reader-nav-button reader-nav-prev" aria-label="上一件作品" :disabled="!ordinaryNeighbors?.previous" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
-              <div class="reading-counter"><strong>{{ currentWork?.title }}</strong><small><span class="reading-work-count">{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total + ' 件' : '当前范围阅览' }}</span><span class="reading-page-count">第 {{ (activePage?.page ?? 0) + 1 }} / {{ currentWork?.display_page_count || 1 }} 页</span></small></div>
               <StarRating v-if="currentWork" :rating="recentRatings.get(currentWork.id) ?? currentWork.rating" :busy="ratingSaves.has(currentWork.id)" @change="rateWork(currentWork!.id, $event)" />
+              <div class="reading-center">
+                <MediaScrubber v-if="currentWork && currentWork.display_page_count > 1" :value="activePage?.page ?? 0" :total="currentWork.display_page_count" label="作品页码进度"
+                  @scrub="pageScrubber.scrub($event)" @scrub-end="pageScrubber.commit($event)" />
+                <div v-else class="reading-counter"><strong>{{ currentWork?.title }}</strong><small><span class="reading-work-count">{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total + ' 件' : '当前范围阅览' }}</span><span class="reading-page-count">第 {{ (activePage?.page ?? 0) + 1 }} / {{ currentWork?.display_page_count || 1 }} 页</span></small></div>
+              </div>
               <BookmarkButton v-if="currentWork" :key="currentWork.id" :work-id="currentWork.id" :initial="currentWork.bookmark" @message="message($event, true)" />
               <button class="reader-nav-button reader-nav-next" aria-label="下一件作品" :disabled="!ordinaryNeighbors?.next" @click="navigate(1)"><span class="reader-nav-label">下一件</span><Icon name="right" /></button>
             </template>
@@ -389,12 +402,20 @@ onBeforeUnmount(() => {
 .scope-actions .icon { width: 15px; height: 15px; }
 @media (hover: hover) { .saved-scope-row:not(:hover):not(:focus-within) .scope-actions { display: none; } }
 .sidebar-collapsed:not(.is-open) .scope-actions { display: none; }
-.reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) minmax(0,1fr) auto 44px var(--reader-nav-width); }
-.hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) 44px auto minmax(0,1fr) var(--reader-nav-width); }
+.reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) 44px minmax(0,1fr) 44px var(--reader-nav-width); }
+.hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: var(--reader-nav-width) 44px minmax(0,1fr) 44px var(--reader-nav-width); }
+.reading-center { min-width: 0; display: flex; align-items: center; justify-content: center; }
+.reading-toolbar.is-detail .reader-nav-prev { order: 1; }
+.reading-toolbar.is-detail .star-rating { order: 2; }
+.reading-toolbar.is-detail .reading-center { order: 3; }
+.reading-toolbar.is-detail .bookmark-button { order: 4; }
+.reading-toolbar.is-detail .reader-nav-next { order: 5; }
+.hand-left .reading-toolbar.is-detail .bookmark-button { order: 2; }
+.hand-left .reading-toolbar.is-detail .star-rating { order: 4; }
 @media (max-width: 390px) {
-  .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px minmax(0,1fr) auto 36px 36px; gap: 2px; }
-  .hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px 36px auto minmax(0,1fr) 36px; }
-  .reading-toolbar.is-detail .reader-nav-button, .reading-toolbar.is-detail .bookmark-button { width: 36px; min-width: 36px; padding-inline: 4px; }
+  .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px 36px minmax(0,1fr) 36px 36px; gap: 2px; }
+  .hand-left .reading-toolbar.is-detail .reading-toolbar-inner { grid-template-columns: 36px 36px minmax(0,1fr) 36px 36px; }
+  .reading-toolbar.is-detail .reader-nav-button, .reading-toolbar.is-detail .bookmark-button, .reading-toolbar.is-detail :deep(.star-trigger) { width: 36px; min-width: 36px; padding-inline: 4px; }
 }
 .gallery-heading { position: relative; }
 .revision-picker, .reading-order { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }

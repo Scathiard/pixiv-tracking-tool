@@ -128,6 +128,24 @@ function stepPage(direction: number) {
   const target = Math.max(0, Math.min(total.value - 1, selected + Math.sign(direction)))
   if (target !== selected) void jump(target, 0, false)
 }
+function hasLoadedPage(pageZeroBased: number): boolean {
+  return pages.value.some(page => page.index === pageZeroBased)
+}
+function scrubToPage(pageZeroBased: number) {
+  if (props.inactive || !total.value) return
+  const target = Math.max(0, Math.min(total.value - 1, Math.round(pageZeroBased)))
+  const local = pages.value.findIndex(page => page.index === target)
+  if (local >= 0) {
+    const page = pages.value[local]!
+    intent.cancel(); stopRefresh(); targetIndex = null; loading.value = false; restoring = false; error.value = ''
+    virtual.value.scrollToIndex(local, {align: 'start'})
+    lastAnchor = {work_id: page.work_id, page: page.page, offset: 0, index: page.index, work_index: page.work_index}
+    emit('focus', page, lastAnchor)
+    queueRefresh()
+    return
+  }
+  void jump(target, 0, false)
+}
 async function extend(direction: number) {
   if (loading.value || restoring || !pages.value.length) return
   const first = pages.value[0]!.index, end = pages.value.at(-1)!.index + 1
@@ -284,7 +302,7 @@ onMounted(() => {
   void jump(props.initial?.index || 0, props.initial?.offset || 0)
 })
 onBeforeUnmount(() => { clearTimeout(heartTimer); adjacentPreload?.abort(); intent.cancel(); stopRefresh(); observer?.disconnect(); cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', visibilityChanged); window.removeEventListener('archive-updated', archiveUpdated) })
-defineExpose({readAnchor, jump, stepPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
+defineExpose({readAnchor, jump, stepPage, hasLoadedPage, scrubToPage, cancel, retry, scrollBy: (delta: number) => viewport.value?.scrollBy({top: delta, behavior: 'auto'})})
 </script>
 <template>
   <div class="reading-surface">
