@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.2.2
+
+### 简体中文
+
+- 在普通详情页顶栏新增与流式阅览同源的「顺序 / 随机」阅览顺序切换，共享当前范围的随机清单、跨轮循环与本地偏好设置，切换时保持当前作品画面。
+- 优化 Windows 打包版开机自启动体验：当原先已启用开机自启动且在同一目录替换新版程序后，启动时自动将系统启动项续接到当前版本（未开启或指向其他目录时不改写）。
+
+### English
+
+- Added a `Sequential / Random` reading order selector to the ordinary detail top bar, sharing the active random session, round-wrap continuity, and saved browser preference with stream reading while preserving the current work view on switch.
+- Improved Windows packaged autostart continuity across updates: when startup was already enabled for an older `PixivTracker` executable in the same folder, launching the new executable automatically updates the startup entry to the current binary (never enabling or altering entries in other directories).
+
 ## 0.2.1
 
 ### 简体中文
