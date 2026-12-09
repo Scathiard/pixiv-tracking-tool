@@ -1,6 +1,7 @@
 import type { Router } from 'vue-router'
 import { api, preparePageDisplay, url } from '../api.ts'
 import { LatestIntent } from '../interaction.ts'
+import { activeUgoira } from '../state/activeUgoira.ts'
 import { positionKey } from '../positions.ts'
 import { CursorReading } from '../state/cursorReading.ts'
 import { readLibraryEntry, type GallerySeed } from '../state/libraryEntry.ts'
@@ -490,6 +491,15 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
     } else if (ctx.mode.value !== 'gallery' && ['PageUp', 'PageDown'].includes(event.key)) {
       event.preventDefault()
       ctx.getReaderHandle()?.scrollBy?.((event.key === 'PageUp' ? -1 : 1) * window.innerHeight * 0.7)
+    } else if (
+      ctx.mode.value !== 'gallery' &&
+      (event.key === ' ' || event.code === 'Space') &&
+      activeUgoira.value?.ready &&
+      activeUgoira.value.frameCount > 1 &&
+      !(event.target as Element).closest('button,a,input,textarea,select,[contenteditable]')
+    ) {
+      event.preventDefault()
+      activeUgoira.value.togglePlay()
     }
   }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MediaImage from '../MediaImage.vue'
+import UgoiraPlayer from './UgoiraPlayer.vue'
 import type { PageData } from '../types'
 import { boundInlineTransform, inlineZoomAt, inlineZoomFrame, INLINE_ZOOM_DURATION, type InlineTransform } from '../state/inlineZoom'
 
@@ -27,7 +28,7 @@ function local(clientX: number, clientY: number) {
   const box = frame.value?.getBoundingClientRect()
   return {x: clientX - (box?.left || 0), y: clientY - (box?.top || 0)}
 }
-function imageTarget(target: EventTarget | null) { return target instanceof Element && target.tagName === 'IMG' }
+function imageTarget(target: EventTarget | null) { return target instanceof Element && (target.tagName === 'IMG' || target.tagName === 'CANVAS') }
 function imageError(event: Event) {
   if (event.target instanceof Element && event.target.classList.contains('media-original')) reset()
 }
@@ -205,9 +206,12 @@ onBeforeUnmount(() => { motionQuery?.removeEventListener('change', reducedMotion
     @touchstart="touchStart" @touchmove="touchMove" @touchend="touchEnd" @touchcancel="touchEnd" @wheel="wheel" @keydown="keydown"
     @error.capture="imageError">
     <div class="inline-zoom-content" :style="mediaStyle">
-      <MediaImage :src="page.src" :preview="page.preview" :label="page.title" :state="page.state"
+      <UgoiraPlayer v-if="page.type === 'ugoira'" :page="page" :inactive="inactive"
+        :suspend-original="suspendOriginal" :prioritize="prioritize"
+        @size="(width, height) => emit('size', width, height)" />
+      <MediaImage v-else :src="page.src" :preview="page.preview" :label="page.title" :state="page.state"
         :width="page.width || undefined" :height="page.height || undefined" :recovery="page.recovery"
-        :processing="page.processing" :archive="page.archive" :animation="page.type === 'ugoira'"
+        :processing="page.processing" :archive="page.archive" :animation="false"
         :suspend-original="suspendOriginal" :prioritize="prioritize"
         @size="(width, height) => emit('size', width, height)" />
     </div>
@@ -219,8 +223,8 @@ onBeforeUnmount(() => { motionQuery?.removeEventListener('change', reducedMotion
 .inline-zoom-media{position:relative;width:100%;height:100%;overflow:hidden;isolation:isolate;touch-action:pan-y;outline:none}
 .inline-zoom-media:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .inline-zoom-content{width:100%;height:100%;transform-origin:0 0}
-.inline-zoom-content :deep(.media-image),.inline-zoom-content :deep(.media-image img){width:100%;height:100%}
-.inline-zoom-content :deep(.media-image img){object-fit:contain;-webkit-user-drag:none}
+.inline-zoom-content :deep(.media-image),.inline-zoom-content :deep(.media-image img),.inline-zoom-content :deep(.ugoira-player),.inline-zoom-content :deep(.ugoira-canvas){width:100%;height:100%}
+.inline-zoom-content :deep(.media-image img),.inline-zoom-content :deep(.ugoira-canvas){object-fit:contain;-webkit-user-drag:none}
 .inline-zoom-content :deep(.media-placeholder){height:100%;min-height:0;aspect-ratio:auto}
 .inline-zoomed{touch-action:none;cursor:grab}
 .inline-dragging{cursor:grabbing}

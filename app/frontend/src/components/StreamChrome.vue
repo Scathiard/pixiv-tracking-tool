@@ -10,6 +10,7 @@ import StarRating from './StarRating.vue'
 import MediaScrubber from './MediaScrubber.vue'
 import HandModeButton from './HandModeButton.vue'
 import RestrictionBadge from './RestrictionBadge.vue'
+import { activeUgoira } from '../state/activeUgoira'
 
 const props = defineProps<{
   page: PageData | null; rating: number; ratingBusy: boolean; order: string; total: number; totalExact: boolean; ordinalKnown: boolean
@@ -35,6 +36,12 @@ const caption = computed(() => {
   return doc.body.textContent?.replace(/\s+/g, ' ').trim() || '查看作品简介'
 })
 const counter = computed(() => !props.page ? '正在打开…' : `${props.ordinalKnown ? props.page.work_index + 1 : '当前'}${props.totalExact ? ` / ${props.total}` : ''} 件 · ${props.page.page + 1} / ${props.page.page_count} 页`)
+const ugoiraControl = computed(() => {
+  const current = activeUgoira.value
+  if (!props.page || props.page.type !== 'ugoira' || !current || !current.ready || current.frameCount <= 1) return null
+  if (current.workId !== props.page.work_id) return null
+  return current
+})
 async function metadata() {
   request?.abort()
   const page = props.page
@@ -160,7 +167,22 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
       <span>{{ activity.error || activity.phase }}</span><button v-if="activity.error" @click="emit('retry')">重试</button><button @click="emit('cancel')">取消</button>
     </div>
     <div class="stream-bottom" :inert="opened || inactive ? true : undefined">
-      <div v-if="page && page.page_count > 1" class="stream-scrubber">
+      <div v-if="ugoiraControl" class="stream-scrubber">
+        <MediaScrubber
+          playable
+          :playing="ugoiraControl.playing"
+          :value="ugoiraControl.frame"
+          :total="ugoiraControl.frameCount"
+          label="动图播放进度"
+          :format-badge="(index, total) => `${index + 1}/${total}`"
+          :format-bubble="(index, total) => `第 ${index + 1} / ${total} 帧`"
+          @toggle-play="ugoiraControl.togglePlay()"
+          @scrub-start="ugoiraControl.beginScrub($event)"
+          @scrub="ugoiraControl.scrubTo($event)"
+          @scrub-end="ugoiraControl.endScrub($event)"
+        />
+      </div>
+      <div v-else-if="page && page.page_count > 1" class="stream-scrubber">
         <MediaScrubber :value="page.page" :total="page.page_count" label="流式作品页码进度"
           @scrub="emit('scrub', $event)" @scrub-end="emit('scrubEnd', $event)" />
       </div>

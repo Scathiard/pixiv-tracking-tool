@@ -190,7 +190,7 @@ def create_router(get_runtime):
         def paths(row):
             if not isinstance(row, dict):
                 return
-            for key in ("src", "thumbnail", "preview", "avatar", "avatar_url"):
+            for key in ("src", "thumbnail", "preview", "avatar", "avatar_url", "zip_url", "gif_url"):
                 url = row.get(key)
                 if isinstance(url, str) and url.startswith("/images/"):
                     yield unquote(urlsplit(url).path[len("/images/"):])
@@ -490,6 +490,17 @@ def create_router(get_runtime):
             return with_media(runtime().library.detail(work_id, page_offset=page_offset, page_limit=page_limit, revision_id=revision_id))
         except KeyError as exc:
             raise HTTPException(404, "作品不存在或已删除") from exc
+
+    @router.get("/api/works/{work_id}/ugoira")
+    @local_read(get_runtime)
+    def work_ugoira(work_id: int, revision_id: str | None = Query(None, max_length=64)):
+        current = runtime()
+        try:
+            return with_media(current.library.ugoira(work_id, current.images, revision_id=revision_id))
+        except KeyError as exc:
+            raise HTTPException(404, "作品不存在或已删除") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @router.get("/api/works/{work_id}/revisions")
     @local_read(get_runtime)

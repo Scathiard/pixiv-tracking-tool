@@ -27,6 +27,7 @@ import StarRating from './components/StarRating.vue'
 import MediaScrubber from './components/MediaScrubber.vue'
 import HandModeButton from './components/HandModeButton.vue'
 import { createLiveScrubController } from './state/scrubber'
+import { activeUgoira } from './state/activeUgoira'
 import { readerHand } from './state/handMode'
 import { scopeQuery, type SavedScope } from './state/savedScopes'
 import RestrictionBadge from './components/RestrictionBadge.vue'
@@ -85,6 +86,12 @@ const readingActivity = computed(() => pending.value ? {phase: navigationPhase.v
 const sessionKey = computed(() => mode.value + ':' + (mode.value === 'reader' ? currentWork.value?.id : '') + ':' + scope.value + ':' + readerReset.value)
 const heading = computed(() => computeGalleryHeading(mode.value, selectedScope.value?.name, scope.value, activePage.value?.title, currentWork.value?.title))
 const filterSummary = computed(() => computeFilterSummary(scope.value))
+const activeOrdinaryUgoira = computed(() => {
+  const current = activeUgoira.value
+  if (!currentWork.value || currentWork.value.type !== 'ugoira' || !current || !current.ready || current.frameCount <= 1) return null
+  if (current.workId !== currentWork.value.id) return null
+  return current
+})
 
 function closeMobileMenu() { const wasOpen = mobileMenuOpen.value; mobileMenuOpen.value = false; if (wasOpen) void nextTick(() => mobileMenuButton.value?.focus()) }
 function queueFilterWarm() {
@@ -363,7 +370,21 @@ onBeforeUnmount(() => {
               <button class="softbtn reader-nav-button reader-nav-prev" aria-label="上一件作品" :disabled="!ordinaryNeighbors?.previous" @click="navigate(-1)"><Icon name="left" /><span class="reader-nav-label">上一件</span></button>
               <StarRating v-if="currentWork" :rating="recentRatings.get(currentWork.id) ?? currentWork.rating" :busy="ratingSaves.has(currentWork.id)" @change="rateWork(currentWork!.id, $event)" />
               <div class="reading-center">
-                <MediaScrubber v-if="currentWork && currentWork.display_page_count > 1" :value="activePage?.page ?? 0" :total="currentWork.display_page_count" label="作品页码进度"
+                <MediaScrubber
+                  v-if="activeOrdinaryUgoira"
+                  playable
+                  :playing="activeOrdinaryUgoira.playing"
+                  :value="activeOrdinaryUgoira.frame"
+                  :total="activeOrdinaryUgoira.frameCount"
+                  label="动图播放进度"
+                  :format-badge="(index, total) => `${index + 1}/${total}`"
+                  :format-bubble="(index, total) => `第 ${index + 1} / ${total} 帧`"
+                  @toggle-play="activeOrdinaryUgoira.togglePlay()"
+                  @scrub-start="activeOrdinaryUgoira.beginScrub($event)"
+                  @scrub="activeOrdinaryUgoira.scrubTo($event)"
+                  @scrub-end="activeOrdinaryUgoira.endScrub($event)"
+                />
+                <MediaScrubber v-else-if="currentWork && currentWork.display_page_count > 1" :value="activePage?.page ?? 0" :total="currentWork.display_page_count" label="作品页码进度"
                   @scrub="pageScrubber.scrub($event)" @scrub-end="pageScrubber.commit($event)" />
                 <div v-else class="reading-counter"><strong>{{ currentWork?.title }}</strong><small><span class="reading-work-count">{{ ordinaryRankKnown && totalExact ? ordinaryIndex + 1 + ' / ' + total + ' 件' : '当前范围阅览' }}</span><span class="reading-page-count">第 {{ (activePage?.page ?? 0) + 1 }} / {{ currentWork?.display_page_count || 1 }} 页</span></small></div>
               </div>
