@@ -5,6 +5,7 @@ import threading
 import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 import requests
@@ -160,11 +161,12 @@ def test_proxy_task_scope_has_one_transport_attempt_and_durable_retry(credential
     runtime = make_runtime(credentials)
     ident = runtime.queue.submit("check", {"artist_ids": [1]}, "synthetic retry")["operation_id"]
     assert not runtime.queue.run_round()
-    with runtime.database.read() as session:
+    with runtime.database.write() as session:
         item = session.scalar(select(OperationItem).where(OperationItem.operation_id == ident,
             OperationItem.kind == "discover_page"))
         assert item.state == "pending" and item.attempts == 1 and item.not_before > utcnow()
-        deadline, item_id = item.not_before, item.id
+        deadline = item.not_before = utcnow() + timedelta(seconds=60)
+        item_id = item.id
     assert calls == [1] and not runtime.queue._resources and not runtime.queue._checking
     assert runtime.close()
     restarted = Runtime(credentials / "archive.db", credentials / "images", client=PixivClient())
