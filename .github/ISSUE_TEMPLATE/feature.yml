@@ -1,0 +1,20 @@
+name: 新功能 / 体验优化 (Feature Request)
+description: 提出新功能想法或日常使用体验改进
+title: "feat: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 想解决什么痛点 / 期望效果
+      placeholder: 用一两句话说说现在哪里不顺手，或者希望加上什么能力。
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 补充思路 / 界面期望
+      placeholder: 比如按钮希望放哪里、手机端/电脑端的手感要求等（没有可留空）。
+    validations:
+      required: false

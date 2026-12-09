@@ -1,0 +1,20 @@
+name: 架构或跨版本构想 (Proposal)
+description: 记录较大的产品演进方向或跨版本改造构想
+title: "proposal: "
+labels:
+  - proposal
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 核心背景与动机
+      placeholder: 为什么要考虑这个大方向？解决哪类长期问题？
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 初步拆解 / 待讨论边界
+      placeholder: 列出大概涉及的模块、风险点或待拍板的取舍。
+    validations:
+      required: false

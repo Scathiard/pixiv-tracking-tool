@@ -1,0 +1,31 @@
+name: 缺陷反馈 (Bug Report)
+description: 反馈运行异常、显示错误或功能故障
+title: "fix: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: 请勿粘贴真实 Pixiv 账号 ID、`pixiv_token.json` 或含个人隐私的本机目录与截图。
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 遇到了什么现象
+      placeholder: 简述出错的表现，以及怎么操作能复现。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 软件版本与访问环境
+      placeholder: 例如：v0.2.2，电脑 Chrome / 手机 Safari（局域网或 Tailscale）
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏报错信息或日志片段
+      placeholder: 如有报错提示或脱敏日志可贴在此处（可留空）。
+      render: text
+    validations:
+      required: false
