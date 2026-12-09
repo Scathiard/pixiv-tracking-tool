@@ -131,14 +131,16 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
                 start_scheduler(current)
             if authenticate and current.client is None and not application.state.stopping:
                 application.state.auth_task = asyncio.create_task(connect())
-            updater = AppUpdater(
-                current.database,
-                _cfg.DATA_DIR,
-                port_getter=lambda: _cfg.LISTENING_PORT or _cfg.PORT,
-                shutdown_callback=request_shutdown,
-            )
-            application.state.updater = updater
-            updater.start_auto_check()
+            runtime_db = getattr(current, "database", None)
+            if runtime_db is not None and not application.state.stopping:
+                updater = AppUpdater(
+                    runtime_db,
+                    _cfg.DATA_DIR,
+                    port_getter=lambda: _cfg.LISTENING_PORT or _cfg.PORT,
+                    shutdown_callback=request_shutdown,
+                )
+                application.state.updater = updater
+                updater.start_auto_check()
             application.state.startup_upgrade.ready()
         except UpgradeRecoveryRequired as error:
             application.state.upgrade_required = True
@@ -147,6 +149,10 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
             application.state.upgrade_required = True
             application.state.startup_upgrade.require()
         except BaseException:
+            updater = getattr(application.state, "updater", None)
+            if updater is not None:
+                updater.stop()
+                application.state.updater = None
             if current is not None:
                 with diagnostics.span("runtime.failed_start_close"):
                     await asyncio.to_thread(current.close, timeout=None)
