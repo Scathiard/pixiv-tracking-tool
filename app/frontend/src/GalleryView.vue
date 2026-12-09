@@ -10,13 +10,15 @@ import { matchingGallerySeed, type GallerySeed } from './state/libraryEntry'
 import { normalizeGalleryBatch, cardSourceLabel, cardSourceReason, isOlderCatalogue, needsCardRefresh, type Artist, type CursorGalleryBatch, type GalleryBatch, type WorkCard } from './types'
 import Icon from './components/Icon.vue'
 import GalleryCardImage from './GalleryCardImage.vue'
+import GalleryPageRail from './components/GalleryPageRail.vue'
 import BookmarkButton from './components/BookmarkButton.vue'
 import RestrictionBadge from './components/RestrictionBadge.vue'
+import { GALLERY_RAIL_PAGE_SIZE, virtualPageStartOffset } from './state/galleryPageRail'
 const props = defineProps<{query: string; startIndex: number; pageSize: number; continuous: boolean; resetKey?: number; initialBatch?: GallerySeed | null; exactTotal?: number}>()
 const emit = defineEmits<{open: [index: number, work: WorkCard]; artist: [id: number]; message: [text: string]; anchor: [index: number, workId: number]; total: [count: number, exact: boolean]; recovered: [seed: GallerySeed]; page: [index: number]; seedConsumed: []}>()
 const viewportRevision = ref(0)
 const viewport = ref<HTMLDivElement | null>(null), windowElement = ref<HTMLDivElement | null>(null), works = ref<WorkCard[]>([]), total = ref(0)
-const page = ref(0), start = ref(0), columns = ref(5), width = ref(1000), loading = ref(false), error = ref('')
+const page = ref(0), start = ref(0), currentAnchorIndex = ref(0), columns = ref(5), width = ref(1000), loading = ref(false), error = ref('')
 const animationSuspended = ref(false), fastScrolling = ref(false), expired = ref(false), totalExact = ref(true), ordinalExact = ref(true)
 const hasMore = ref(false), hasPrevious = ref(false)
 let generation: number | undefined
@@ -150,6 +152,7 @@ async function fetchRange(offset: number, limit: number, anchor: number, backgro
     observeCatalogueData(data.catalogue_revision)
     if (!background) {
       restoreIndex = targetAnchor
+      currentAnchorIndex.value = targetAnchor
       if (targetAnchor !== anchor && works.value[targetAnchor - offset]) emit('anchor', targetAnchor, works.value[targetAnchor - offset]!.id)
       await restore(targetAnchor, 0, true, ticket.current); if (!ticket.current()) return
       if (!props.continuous) emit('page', page.value)
@@ -167,6 +170,10 @@ async function fetchRange(offset: number, limit: number, anchor: number, backgro
 }
 function load(index: number, anchor = index * props.pageSize) {
   return fetchRange(index * props.pageSize, props.pageSize, anchor)
+}
+function jumpToVirtualPage(targetPage: number) {
+  const { offset, anchor } = virtualPageStartOffset(targetPage, total.value, columns.value, GALLERY_RAIL_PAGE_SIZE)
+  void fetchRange(offset, Math.min(480, columns.value * 48), anchor)
 }
 function restart() {
   restoration.cancel(); restoring = false
@@ -294,6 +301,7 @@ function readScroll() {
   const row = rows.value.find(row => row.end > (viewport.value?.scrollTop || 0))
   if (!row) return
   restoreIndex = start.value + row.index * columns.value
+  currentAnchorIndex.value = restoreIndex
   const work = works.value[row.index * columns.value]
   if (work) emit('anchor', restoreIndex, work.id)
   queueRefresh()
@@ -382,6 +390,15 @@ defineExpose({
       <div v-if="!works.length" class="empty"><h2>{{ loading ? '正在读取本地图库' : '这个范围里还没有作品' }}</h2><p>{{ loading ? '图片不会重新从 Pixiv 下载。' : '调整筛选，或从画师管理添加想要存档的画师。' }}</p><a v-if="!loading" href="/artists">前往画师管理</a></div>
     </div>
     <nav v-if="!continuous" class="pagination" aria-label="图库页码"><button :disabled="page <= 0 || loading" @click="load(page - 1)">上一页</button><label>{{ ordinalExact ? '第' : '数字定位' }} <input aria-label="图库页码" type="number" min="1" :max="totalExact ? maxPage + 1 : undefined" :value="ordinalExact ? page + 1 : undefined" :placeholder="ordinalExact ? undefined : '页码'" @change="load(Math.max(0, Math.min(totalExact ? maxPage : Number.MAX_SAFE_INTEGER, Number(($event.target as HTMLInputElement).value) - 1)))"> / {{ totalExact ? maxPage + 1 : '未计数' }} 页</label><button :disabled="!hasMore || loading" @click="load(page + 1)">下一页</button><span class="muted">{{ totalExact ? total : '已载入 ' + (start + works.length) }} 件作品</span></nav>
+    <GalleryPageRail
+      v-if="continuous && total > GALLERY_RAIL_PAGE_SIZE && works.length > 0"
+      :anchor-index="currentAnchorIndex"
+      :total="total"
+      :total-exact="totalExact"
+      :loading="loading"
+      :scrolling="animationSuspended"
+      @jump="jumpToVirtualPage"
+    />
     <button v-if="continuous && startIndex > 0" class="gallery-jump" :disabled="loading" aria-label="回到开头" title="回到开头" @click="fetchRange(0, 240, 0)">↑</button>
   </section>
 </template>
