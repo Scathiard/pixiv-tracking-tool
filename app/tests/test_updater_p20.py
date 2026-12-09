@@ -92,12 +92,12 @@ def test_version_ordering_and_sha_extraction():
     assert current_release_version(Path("C:/Apps/PixivTracker_v0.2.3-test.2.exe")) in ("0.2.3-test.2", "0.2.3")
 
     sha = "a" * 64
-    other = "b" * 64
-    assert extract_expected_sha256({"digest": f"sha256:{sha}"}, None) == sha
-    assert extract_expected_sha256({}, f"SHA-256: `{sha}`") == sha
-    assert extract_expected_sha256({"digest": f"sha256:{sha}"}, f"SHA-256: `{sha}`") == sha
-    assert extract_expected_sha256({"digest": f"sha256:{sha}"}, f"SHA-256: `{other}`") is None
-    assert extract_expected_sha256({}, "no checksum") is None
+    upper_sha = "A" * 64
+    assert extract_expected_sha256({"digest": f"sha256:{sha}"}) == sha
+    assert extract_expected_sha256({"digest": f"SHA256:{upper_sha} "}) == sha
+    assert extract_expected_sha256({"digest": f"sha512:{sha}"}) is None
+    assert extract_expected_sha256({"digest": "sha256:not-a-hash"}) is None
+    assert extract_expected_sha256({}) is None
 
 
 def test_channel_selection_filters_prerelease_and_drafts():
@@ -117,8 +117,8 @@ def test_channel_selection_filters_prerelease_and_drafts():
     assert test_pick["prerelease"] is True
 
     test_from_prerelease = select_release_candidate(
-        [{"tag_name": "v0.2.3", "draft": False, "prerelease": False, "body": f"SHA-256: {sha}",
-          "assets": [{"name": "PixivTracker_v0.2.3.exe", "browser_download_url": "https://example.invalid/a.exe", "size": 5}]}],
+        [{"tag_name": "v0.2.3", "draft": False, "prerelease": False, "body": "",
+          "assets": [{"name": "PixivTracker_v0.2.3.exe", "browser_download_url": "https://example.invalid/a.exe", "size": 5, "digest": f"sha256:{sha}"}]}],
         current_version="0.2.3-test.2",
         channel="test",
     )

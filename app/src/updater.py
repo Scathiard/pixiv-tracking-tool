@@ -35,7 +35,6 @@ _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-test\.(\d+))?$", re.IGNOREC
 _EXE_TEST_RE = re.compile(r"^PixivTracker_v(\d+\.\d+\.\d+)-test\.(\d+)$", re.IGNORECASE)
 _ASSET_NAME_RE = re.compile(r"^PixivTracker_v.+\.exe$", re.IGNORECASE)
 _DIGEST_RE = re.compile(r"^sha256:([0-9a-fA-F]{64})$", re.IGNORECASE)
-_BODY_SHA_RE = re.compile(r"SHA-?256[^\r\n0-9a-fA-F]{0,24}([0-9a-fA-F]{64})", re.IGNORECASE)
 
 
 def parse_version(raw: str | None) -> tuple[int, int, int, int, int] | None:
@@ -63,24 +62,13 @@ def current_release_version(executable: Path | None = None) -> str:
     return __version__
 
 
-def extract_expected_sha256(asset: dict, body: str | None) -> str | None:
-    """Read SHA-256 from GitHub asset digest and/or release body, rejecting mismatches."""
+def extract_expected_sha256(asset: dict) -> str | None:
+    """Read SHA-256 strictly from GitHub Release asset.digest (``sha256:<64-hex>``)."""
     digest_val = asset.get("digest")
-    digest_sha = None
-    if isinstance(digest_val, str):
-        match = _DIGEST_RE.match(digest_val.strip())
-        if match:
-            digest_sha = match.group(1).lower()
-
-    body_sha = None
-    if isinstance(body, str):
-        match = _BODY_SHA_RE.search(body)
-        if match:
-            body_sha = match.group(1).lower()
-
-    if digest_sha and body_sha and digest_sha != body_sha:
+    if not isinstance(digest_val, str):
         return None
-    return digest_sha or body_sha
+    match = _DIGEST_RE.match(digest_val.strip())
+    return match.group(1).lower() if match else None
 
 
 def _matching_exe_asset(release: dict) -> dict | None:
@@ -117,7 +105,7 @@ def select_release_candidate(releases: list[dict], *, current_version: str, chan
             continue
         if best_tuple is None or ver_tuple > best_tuple:
             best_tuple = ver_tuple
-            sha256 = extract_expected_sha256(asset, release.get("body"))
+            sha256 = extract_expected_sha256(asset)
             best_payload = {
                 "tag": tag,
                 "version": tag.lstrip("vV"),
