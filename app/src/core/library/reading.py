@@ -8,6 +8,7 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import joinedload, load_only
 
 from ..archive_state import work_states
+from ..media import InvalidMedia, contained_path, read_timing
 from ..models import (
     ArchiveIntent,
     Artist,
@@ -286,6 +287,64 @@ class LibraryReadingMixin:
             view["display_page_count"], view["has_more_pages"] = count, page_offset + len(view["pages"]) < count
         self._refresh_bookmarks([view], [work], operations)
         return view
+
+    def ugoira(self, work_id, images_root, *, revision_id=None):
+        """Return local ugoira ZIP URL and frame timings, falling back cleanly to GIF-only."""
+        with self.database.read() as session:
+            work = session.scalar(select(Work).where(Work.id == work_id,
+                ~select(ArchiveIntent.pixiv_illust_id).where(ArchiveIntent.pixiv_illust_id == Work.pixiv_illust_id,
+                    ArchiveIntent.mode == "suppressed").exists()))
+            if work is None:
+                raise KeyError(work_id)
+            snapshots = selected_snapshots(session, [work], {work_id: revision_id} if revision_id else None)
+            snapshot = snapshots.get(work_id)
+            if revision_id is not None and (snapshot is None or snapshot.state == "redundant"):
+                raise KeyError(revision_id)
+            work_type = snapshot.type if snapshot is not None else work.type
+            if work_type != "ugoira":
+                raise ValueError("该作品不是动图")
+            originals, derived = media_maps(session, [work], snapshots, ranges={work.id: (0, 1)})
+            selected_revision_id = snapshot.id if snapshot is not None else None
+            zip_asset = originals.get((work_id, "ugoira_zip", 0))
+            timing_asset = originals.get((work_id, "ugoira_timing", 0))
+            gif = derived.get((work_id, "gif", 0, "v1"))
+            zip_rel = (zip_asset.relative_path if zip_asset and zip_asset.state == "verified"
+                       and zip_asset.relative_path else None)
+            timing_rel = (timing_asset.relative_path if timing_asset and timing_asset.state == "verified"
+                          and timing_asset.relative_path else None)
+            gif_url = readable_page_url(gif, animation=True)
+            width = gif.width if gif else None
+            height = gif.height if gif else None
+
+        # Disk verification and timing JSON parsing stay outside the database read lock.
+        if zip_rel and timing_rel:
+            try:
+                zip_path = contained_path(images_root, zip_rel)
+                timing_path = contained_path(images_root, timing_rel)
+                if zip_path.is_file() and timing_path.is_file():
+                    frames = read_timing(timing_path)
+                    return {
+                        "work_id": work_id,
+                        "revision_id": selected_revision_id,
+                        "mode": "zip",
+                        "zip_url": media_url(zip_rel),
+                        "gif_url": gif_url,
+                        "frames": frames,
+                        "width": width,
+                        "height": height,
+                    }
+            except (ValueError, OSError, InvalidMedia):
+                pass
+        return {
+            "work_id": work_id,
+            "revision_id": selected_revision_id,
+            "mode": "gif_only",
+            "zip_url": None,
+            "gif_url": gif_url,
+            "frames": [],
+            "width": width,
+            "height": height,
+        }
 
     def neighbors(self, work_id, filters=LibraryFilter(), *, ceiling):
         with self.database.read() as session:

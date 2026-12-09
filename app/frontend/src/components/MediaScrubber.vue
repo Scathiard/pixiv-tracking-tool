@@ -103,6 +103,12 @@ function onKeyDown(event: KeyboardEvent) {
   else if (event.key === 'ArrowRight') next = Math.min(safeTotal.value - 1, clampedValue.value + 1)
   else if (event.key === 'Home') next = 0
   else if (event.key === 'End') next = safeTotal.value - 1
+  else if ((event.key === ' ' || event.code === 'Space') && props.playable) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('togglePlay')
+    return
+  }
   if (next === null) return
   event.preventDefault()
   event.stopPropagation()
