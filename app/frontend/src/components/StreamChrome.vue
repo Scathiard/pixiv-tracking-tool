@@ -215,8 +215,8 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
   </section>
 </template>
 <style scoped>
-.stream-shell { position: absolute; inset: 0; display: grid; grid-template-rows: 48px minmax(0,1fr) auto; min-width: 0; background: var(--art-bg); }
-.stream-top { display: flex; align-items: center; gap: 12px; padding: 0 20px; background: var(--bg); }
+.stream-shell { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: 48px minmax(0,1fr) auto; width: 100%; min-width: 0; overflow: hidden; background: var(--art-bg); }
+.stream-top { display: flex; align-items: center; gap: 12px; padding: 0 20px; min-width: 0; background: var(--bg); }
 .stream-top button, .stream-top select, .stream-sheet header button { background: transparent; color: var(--text); border: 0; box-shadow: none; }
 .stream-back { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px; }
 .stream-counter { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px; }
@@ -224,17 +224,17 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
 .stream-canvas { position: relative; min-height: 0; min-width: 0; overflow: hidden; }
 .stream-rating { position: absolute; top: 12px; left: 28px; z-index: 2; pointer-events: none; }
 .stream-finished { height: 100%; display: grid; place-content: center; text-align: center; gap: 16px; }
-.stream-bottom { position: relative; z-index: 6; background: var(--bg); overflow: visible; }
-.stream-scrubber { padding: 4px max(20px,calc((100% - 900px)/2)) 0; border-top: 1px solid var(--line); }
+.stream-bottom { position: relative; z-index: 6; width: 100%; min-width: 0; background: var(--bg); overflow: visible; }
+.stream-scrubber { padding: 4px max(20px,calc((100% - 900px)/2)) 0; width: 100%; min-width: 0; border-top: 1px solid var(--line); }
 .stream-scrubber :deep(.media-scrubber) { height: 34px; }
 .stream-scrubber :deep(.scrubber-track-hit) { height: 34px; }
-.stream-dock { display: flex; gap: 12px; align-items: center; padding: 12px max(20px,calc((100% - 900px)/2)) calc(12px + var(--bottom-safe-inset)); background: var(--bg); min-width: 0; overflow: visible; }
+.stream-dock { display: flex; gap: 12px; align-items: center; padding: 12px max(20px,calc((100% - 900px)/2)) calc(12px + var(--bottom-safe-inset)); width: 100%; background: var(--bg); min-width: 0; overflow: visible; }
 .hand-left .stream-dock { flex-direction: row-reverse; }
 .hand-left .stream-caption-trigger { text-align: right; }
 .hand-left .stream-caption-trigger strong { justify-content: flex-end; }
 .stream-avatar { width: 42px; height: 42px; border: 0; border-radius: 50%; flex-shrink: 0; padding: 0; display: grid; place-items: center; background: var(--surface2); color: var(--muted); overflow: hidden; }
 .stream-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.stream-caption-trigger { touch-action: none; user-select: none; display: block; flex: 1; min-width: 0; padding: 2px 0; text-align: left; border: 0; background: transparent; box-shadow: none; color: var(--text); }
+.stream-caption-trigger { touch-action: none; user-select: none; display: block; flex: 1 1 0%; min-width: 0; overflow: hidden; padding: 2px 0; text-align: left; border: 0; background: transparent; box-shadow: none; color: var(--text); }
 .stream-caption-trigger strong { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; }
 .stream-caption-trigger strong .icon { width: 12px; height: 12px; }
 .stream-caption-trigger > span { display: block; margin-top: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
