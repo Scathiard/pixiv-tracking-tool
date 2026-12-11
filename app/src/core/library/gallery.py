@@ -55,12 +55,15 @@ class LibraryFilter:
     as_of: datetime | None = None
     artist_ids_exclude: tuple[int, ...] | None = None
     tags_exclude: tuple[str, ...] | None = None
+    tag_mode: str = "any"
     tz_offset_minutes: int = 0
     ratings: tuple[int, ...] | None = None
 
     def __post_init__(self):
         if self.sort not in ("newest", "oldest", "added", "title", "rating_desc", "rating_asc"):
             raise ValueError("不支持的排序方式")
+        if self.tag_mode not in ("any", "all"):
+            raise ValueError("不支持的标签匹配模式")
         if self.ratings is not None and any(type(r) is not int or not 0 <= r <= 5 for r in self.ratings):
             raise ValueError("评分必须为 0 到 5")
         if self.types is not None and any(t not in ("illust", "manga", "ugoira") for t in self.types):
@@ -120,11 +123,24 @@ class GalleryQueryMixin:
                 clauses.append(Work.id.in_(select(LocalPreference.work_id).where(LocalPreference.rating.in_(positive))))
             statement = statement.where(or_(*clauses) if clauses else literal(False))
         if filters.tags is not None:
-            statement = statement.where(Work.id.in_(select(WorkTag.work_id).where(WorkTag.tag.in_(filters.tags))))
+            if not filters.tags:
+                statement = statement.where(literal(False))
+            elif filters.tag_mode == "all" and len(filters.tags) > 1:
+                statement = statement.where(Work.id.in_(
+                    select(WorkTag.work_id).where(WorkTag.tag.in_(filters.tags))
+                    .group_by(WorkTag.work_id)
+                    .having(func.count(func.distinct(WorkTag.tag)) == len(filters.tags))
+                ))
+            else:
+                statement = statement.where(Work.id.in_(select(WorkTag.work_id).where(WorkTag.tag.in_(filters.tags))))
         if filters.tags_exclude is not None:
-            # Inverting tag choices still matches ANY selected tag. A work with
-            # A+B remains in the inverse of A because its B tag is selected.
-            statement = statement.where(Work.id.in_(select(WorkTag.work_id).where(~WorkTag.tag.in_(filters.tags_exclude))))
+            if filters.tag_mode == "all":
+                if filters.tags_exclude:
+                    statement = statement.where(~Work.id.in_(select(WorkTag.work_id).where(WorkTag.tag.in_(filters.tags_exclude))))
+            else:
+                # Inverting tag choices still matches ANY selected tag. A work with
+                # A+B remains in the inverse of A because its B tag is selected.
+                statement = statement.where(Work.id.in_(select(WorkTag.work_id).where(~WorkTag.tag.in_(filters.tags_exclude))))
         if filters.q:
             term = filters.q.strip()
             if term:
@@ -482,6 +498,8 @@ class GalleryQueryMixin:
         value = asdict(filters)
         if filters.ratings is None:
             value.pop("ratings")  # Keep existing v0.2.0 cursors valid for unchanged scopes.
+        if filters.tag_mode == "any":
+            value.pop("tag_mode")  # Keep existing cursors valid for default OR tag matching.
         # A reference timestamp has no bearing on a non-relative scope. The
         # explicit posted boundaries already bind period/date filters.
         if not filters.recent:
@@ -606,12 +624,22 @@ class GalleryQueryMixin:
         if filters.tags is not None:
             if not filters.tags:
                 predicates.append("0=1")
+            elif filters.tag_mode == "all" and len(filters.tags) > 1:
+                marks = ",".join("?" for _ in filters.tags)
+                predicates.append(f"o.work_id IN (SELECT work_id FROM work_tags WHERE tag IN ({marks}) GROUP BY work_id HAVING COUNT(DISTINCT tag) = ?)")
+                args.extend(filters.tags)
+                args.append(len(filters.tags))
             else:
                 marks = ",".join("?" for _ in filters.tags)
                 predicates.append(f"o.work_id IN (SELECT work_id FROM work_tags WHERE tag IN ({marks}))")
                 args.extend(filters.tags)
         if filters.tags_exclude is not None:
-            if not filters.tags_exclude:
+            if filters.tag_mode == "all":
+                if filters.tags_exclude:
+                    marks = ",".join("?" for _ in filters.tags_exclude)
+                    predicates.append(f"o.work_id NOT IN (SELECT work_id FROM work_tags WHERE tag IN ({marks}))")
+                    args.extend(filters.tags_exclude)
+            elif not filters.tags_exclude:
                 predicates.append("EXISTS (SELECT 1 FROM work_tags wt WHERE wt.work_id=o.work_id)")
             else:
                 marks = ",".join("?" for _ in filters.tags_exclude)

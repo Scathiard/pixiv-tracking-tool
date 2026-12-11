@@ -145,6 +145,7 @@ export function buildTagFilterQuery(homeScope: string, tag: string): string {
   params.delete('favorites')
   params.delete('recent')
   params.delete('tags_exclude')
+  params.delete('tag_mode')
   params.delete('scope_id')
   writeTagValues(params, [tag])
   return params.toString()

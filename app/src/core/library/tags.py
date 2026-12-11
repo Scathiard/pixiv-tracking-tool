@@ -155,7 +155,8 @@ class LibraryTagsMixin:
         selections = {name: tuple(sorted(set(value))) if value is not None else None
                       for name in ('artist_ids', 'artist_ids_exclude', 'tags', 'tags_exclude', 'types', 'ratings')
                       for value in (getattr(filters, name),)}
-        return (replace(filters, **selections, as_of=None, sort='newest', tz_offset_minutes=0), ceiling)
+        tag_mode = filters.tag_mode if (filters.tags is not None or filters.tags_exclude is not None) else "any"
+        return (replace(filters, **selections, tag_mode=tag_mode, as_of=None, sort='newest', tz_offset_minutes=0), ceiling)
 
     def _tag_catalogue_data_read(self, session, filters, ceiling, *, generation=None, return_memo=False):
         counts = self._tag_counts(session, filters, ceiling)

@@ -2,7 +2,7 @@ import { readTagValues, writeTagValues } from './filterSelection.ts'
 
 export interface ScopeFilters {
   artist_ids?: number[]; artist_ids_exclude?: number[]; types?: string[]
-  tags?: string[]; tags_exclude?: string[]; ratings?: number[]
+  tags?: string[]; tags_exclude?: string[]; tag_mode?: 'any' | 'all'; ratings?: number[]
   favorites: boolean; recent: boolean; show_hidden: boolean; sort: string; q: string
   period?: string; posted_after?: string; posted_before?: string; tz_offset_minutes?: number
 }
@@ -23,6 +23,7 @@ export function scopeFilters(query: string): ScopeFilters {
   for (const key of ['tags', 'tags_exclude'] as const) {
     if (params.has(key)) filters[key] = readTagValues(params, key)
   }
+  if (params.get('tag_mode') === 'all') filters.tag_mode = 'all'
   if (params.has('types')) filters.types = (params.get('types') || '').split(',').filter(Boolean)
   if (params.get('period')) filters.period = params.get('period')!
   if (filters.period === 'custom') {
@@ -43,6 +44,7 @@ export function scopeQuery(filters: ScopeFilters, id?: string): string {
     const values = filters[key]
     if (values && (values.length || key !== 'tags_exclude')) writeTagValues(query, values, key)
   }
+  if (filters.tag_mode === 'all') query.set('tag_mode', 'all')
   for (const key of ['recent', 'favorites', 'show_hidden'] as const) if (filters[key]) query.set(key, '1')
   for (const key of ['sort', 'q', 'period', 'posted_after', 'posted_before'] as const) if (filters[key]) query.set(key, filters[key]!)
   if (filters.tz_offset_minutes != null) query.set('tz_offset_minutes', String(filters.tz_offset_minutes))

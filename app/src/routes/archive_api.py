@@ -45,6 +45,7 @@ class ScopeFilters(BaseModel):
     artist_ids_exclude: list[int] | None = None
     tags: list[str] | None = None
     tags_exclude: list[str] | None = None
+    tag_mode: Literal["any", "all"] = "any"
     types: list[Literal["illust", "manga", "ugoira"]] | None = None
     ratings: list[Literal[0, 1, 2, 3, 4, 5]] | None = None
     recent: bool = False
@@ -157,11 +158,15 @@ def parse_filters(parameters) -> LibraryFilter:
     offset = int(parameters.get("tz_offset_minutes", "0")) if period == "custom" else 0
     if not -840 <= offset <= 840:
         raise ValueError("日期时区无效")
+    tag_mode = parameters.get("tag_mode", "any")
+    if tag_mode not in ("any", "all"):
+        raise ValueError("标签匹配模式无效")
     return LibraryFilter(artist_ids=csv("artist_ids", True), types=csv("types"),
         tags=csv("tags"), ratings=csv("ratings", True), show_hidden=parameters.get("show_hidden") in ("1", "true"),
         posted_after=after, posted_before=before, sort=parameters.get("sort", "newest"),
         q=q, favorites=parameters.get("favorites") == "1", recent=parameters.get("recent") == "1",
-        as_of=reference, artist_ids_exclude=csv("artist_ids_exclude", True), tags_exclude=csv("tags_exclude"), tz_offset_minutes=offset)
+        as_of=reference, artist_ids_exclude=csv("artist_ids_exclude", True), tags_exclude=csv("tags_exclude"),
+        tag_mode=tag_mode, tz_offset_minutes=offset)
 
 
 def create_router(get_runtime):
