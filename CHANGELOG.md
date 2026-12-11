@@ -1,5 +1,25 @@
 # 更新日志 / Changelog
 
+## 0.2.3
+
+### 简体中文
+
+- 新增多页作品与动图共用的底部进度条控件：多页作品支持拖拽/点击实时跳转目标页并预览页码；动图作品改用原帧压缩包与时序在 `<canvas>` 逐帧播放，支持播放/暂停与帧级拖动（缺少原包时自动回退原有动图预览）。
+- 优化阅览底栏评分控件为单星触发的竖向展开面板，桌面端悬停、移动端按住上滑选星，已评分时下滑底部可清除评分，提升窄屏底栏空间利用率。
+- 新增图库无限滚动模式下的右侧边缘页码胶囊与竖向滑轨（总数超过 60 件时自动显示并弱化），支持输入页码、首末页直达与拖拽跳页且保留双向续滑。
+- 新增「设置 → 日常运行」应用内检查更新功能：支持手动检查、可选定时检查（默认关闭）与「稳定版 / 测试版（Pre-release）」更新通道切换；下载后严格依据 GitHub Release 原生 `asset.digest` 校验 SHA-256，确认重启后以新版本文件名原地替换并校验健康启动，成功后自动将旧版本移入 Windows 回收站（异常自动回退）。
+- 筛选抽屉的「标签」筛选新增「匹配任意（或）」与「同时满足（且）」模式切换，支持保存至侧栏自定义范围。
+- 修复平板与手机端在流式阅览遇到超长单行作品简介时底栏容器撑宽导致画面右偏及顶栏计数裁边的问题。
+
+### English
+
+- Added a shared bottom media scrubber for multi-page works and ugoira: multi-page works support live drag/click page jumping with index preview, and ugoira play frame-by-frame on `<canvas>` from archived frame ZIPs and timings with play/pause and frame scrubbing (falling back to existing animated previews when original frame archives are absent).
+- Compacted the reader star rating control into a single-star trigger with a vertical popover (hover on desktop, press-and-slide upward on touch, slide to bottom clear slot when rated) to keep narrow reader toolbars uncluttered.
+- Added an auto-fading right-edge page pill and vertical jump rail for infinite-scroll gallery mode when total works exceed 60, supporting direct page input, first/last jump, and drag scrubbing with bidirectional scrolling.
+- Added in-app updates under Settings → Daily Operation with manual checks, optional scheduled checks (OFF by default), and `Stable / Test (Pre-release)` update channels; downloads verify SHA-256 strictly via GitHub Release `asset.digest`, self-replace cleanly using the new versioned EXE name after graceful shutdown, and move the replaced EXE to the Windows Recycle Bin after health check passes (rolling back automatically on failure).
+- Added `Match Any (OR)` / `Match All (AND)` mode switching for tag filtering in the filter drawer and persisted the mode in saved sidebar scopes.
+- Fixed a horizontal grid overflow regression in Stream Reader on tablets and phones where long single-line captions pushed centered artwork off-screen and clipped the top counter.
+
 ## 0.2.2
 
 ### 简体中文
