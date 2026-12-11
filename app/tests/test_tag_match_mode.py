@@ -58,15 +58,19 @@ def tag_library(tmp_path):
 
 @contextmanager
 def api_client(library):
+    reading = ReadingSessions(library)
     runtime = SimpleNamespace(
         database=library.database,
         library=library,
-        reading=ReadingSessions(library),
+        reading=reading,
     )
     app = FastAPI()
     app.include_router(create_router(lambda: runtime))
-    with TestClient(app, base_url="http://localhost") as client:
-        yield client
+    try:
+        with TestClient(app, base_url="http://localhost") as client:
+            yield client
+    finally:
+        reading.stop()
 
 
 def test_tag_match_mode_projection_and_statement_paths(tag_library):
