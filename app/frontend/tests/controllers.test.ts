@@ -72,7 +72,7 @@ test('query builders preserve filter state cleanly while stripping volatile curs
   assert.equal(cleanHomeScope('tags=a&ceiling=9&as_of=t&page=2&origin=feed&origin_artist=4'), 'tags=a')
   assert.equal(buildRailQuery('tags=a&favorites=1&page=3&ceiling=9', false, 'recent'), 'tags=a&recent=1')
   assert.equal(buildRailQuery('scope_id=s1&tags=a&favorites=1', true, 'all'), '')
-  assert.equal(buildTagFilterQuery('favorites=1&tags_exclude=x&sort=oldest', 'sky,blue'), 'sort=oldest&tags=sky%2Cblue&tags=sky%2Cblue')
+  assert.equal(buildTagFilterQuery('favorites=1&tags_exclude=x&tag_mode=all&sort=oldest', 'sky,blue'), 'sort=oldest&tags=sky%2Cblue&tags=sky%2Cblue')
   assert.equal(buildSearchQuery('tags=a&page=3&ceiling=5', '  moon  '), 'tags=a&q=moon')
   assert.equal(buildSearchQuery('tags=a&q=old', '   '), 'tags=a')
   assert.equal(buildSortQuery('tags=a&page=2&as_of=x', 'rating_desc'), 'tags=a&sort=rating_desc')

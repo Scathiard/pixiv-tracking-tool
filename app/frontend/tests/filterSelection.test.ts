@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { invertSelection, loadArtistCatalogue, readTagValues, selectionCount, selectionQuery, singleArtistScope, toggleSelection, writeTagValues } from '../src/state/filterSelection.ts'
+import { scopeFilters, scopeQuery } from '../src/state/savedScopes.ts'
 
 test('artist profile scope accepts one positive include and rejects all, multi, excluded and malformed scopes', () => {
   assert.equal(singleArtistScope('artist_ids=42&sort=oldest'), 42)
@@ -58,4 +59,15 @@ test('all pages load with no 100 artist truncation, and incomplete lists fail', 
   }), catalogue)
   assert.deepEqual(offsets, [0, 100, 200])
   await assert.rejects(loadArtistCatalogue(async () => ({items: [], total: 1})), /不完整/)
+})
+
+test('saved scope filters preserve tag_mode=all and omit default any mode', () => {
+  const parsed = scopeFilters('tags=A,B&tag_mode=all&sort=newest')
+  assert.deepEqual(parsed.tags, ['A', 'B'])
+  assert.equal(parsed.tag_mode, 'all')
+  assert.equal(scopeQuery(parsed), 'tags=A%2CB&tag_mode=all&sort=newest')
+
+  const defaultParsed = scopeFilters('tags=A,B&tag_mode=any&sort=newest')
+  assert.equal(defaultParsed.tag_mode, undefined)
+  assert.equal(scopeQuery(defaultParsed), 'tags=A%2CB&sort=newest')
 })

@@ -41,6 +41,7 @@ function selection(key: string): FilterSelection {
   return {all: !current.has(key) && !excluded, values: key === 'tags' ? readTagValues(current, name) : (current.get(name) || '').split(',').filter(Boolean), excluded}
 }
 const artistSelection = ref(selection('artist_ids')), tagSelection = ref(selection('tags'))
+const tagMode = ref<'any' | 'all'>(current.get('tag_mode') === 'all' ? 'all' : 'any')
 const catalogue = shallowRef(filterCatalogue.snapshot())
 const tagOrder = ref(tagOrderPreference.get())
 const artists = computed(() => catalogue.value.artists.value || []), tags = computed(() => catalogue.value.tags.value?.tags || [])
@@ -71,10 +72,10 @@ let unsubscribeOrder: (() => void) | undefined
 function loadArtists() { void filterCatalogue.retry('artists') }
 function loadTags() { void filterCatalogue.retry('tags') }
 function toggleType(value: string) { types.value = types.value.includes(value) ? types.value.filter(item => item !== value) : [...types.value, value] }
-function reset() { artistSelection.value = {all: true, values: []}; tagSelection.value = {all: true, values: []}; types.value = ['illust', 'manga', 'ugoira']; hidden.value = false; sort.value = 'newest'; period.value = ''; after.value = before.value = ''; ratings.value = [...levels] }
+function reset() { artistSelection.value = {all: true, values: []}; tagSelection.value = {all: true, values: []}; tagMode.value = 'any'; types.value = ['illust', 'manga', 'ugoira']; hidden.value = false; sort.value = 'newest'; period.value = ''; after.value = before.value = ''; ratings.value = [...levels] }
 function queryString() {
   const query = new URLSearchParams(props.query)
-  for (const key of ['scope_id', 'artist_ids', 'artist_ids_exclude', 'types', 'tags', 'tags_exclude', 'ratings', 'show_hidden', 'sort', 'period', 'posted_after', 'posted_before', 'tz_offset_minutes', 'ceiling', 'as_of', 'page']) query.delete(key)
+  for (const key of ['scope_id', 'artist_ids', 'artist_ids_exclude', 'types', 'tags', 'tags_exclude', 'tag_mode', 'ratings', 'show_hidden', 'sort', 'period', 'posted_after', 'posted_before', 'tz_offset_minutes', 'ceiling', 'as_of', 'page']) query.delete(key)
   if (ratings.value.length !== 6) query.set('ratings', ratings.value.join(','))
   if (naming.value) {
     query.delete('favorites'); query.delete('recent'); query.delete('q')
@@ -83,13 +84,15 @@ function queryString() {
     if (search.value.trim()) query.set('q', search.value.trim())
   }
   for (const [key, selected, catalogue] of [['artist_ids', artistSelection.value, artistCandidates.value.map(item => item.value)], ['tags', tagSelection.value, tags.value]] as const) {
-    const value = naming.value ? (selected.all ? null : selected) : selectionQuery(selected, catalogue)
+    const keepDirect = naming.value || (key === 'tags' && tagMode.value === 'all')
+    const value = keepDirect ? (selected.all ? null : selected) : selectionQuery(selected, catalogue)
     if (value) {
       const name = value.excluded ? key + '_exclude' : key
       if (key === 'tags') writeTagValues(query, value.values, name)
       else query.set(name, value.values.join(','))
     }
   }
+  if (tagMode.value === 'all' && !tagSelection.value.all) query.set('tag_mode', 'all')
   if (types.value.length !== 3) query.set('types', types.value.join(','))
   if (hidden.value) query.set('show_hidden', '1')
   query.set('sort', sort.value)
@@ -117,7 +120,7 @@ onBeforeUnmount(() => { unsubscribe?.(); unsubscribeOrder?.(); document.querySel
   </section>
   <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'type'" @click="expanded = expanded === 'type' ? '' : 'type'">作品类型 <small>{{ types.length }} / 3 已选</small><Icon name="down" /></button><div v-if="expanded === 'type'" class="filter-section-body"><div class="filter-selection-actions"><button @click="types = typeOptions.map(item => item[0]!)">全选</button><button @click="types = typeOptions.map(item => item[0]!).filter(value => !types.includes(value))">反选</button><button @click="types = []">清空选择</button></div><div class="filter-chips"><button v-for="[value,label] in typeOptions" :key="value" class="filter-chip" :class="{active: types.includes(value!)}" :aria-pressed="types.includes(value!)" @click="toggleType(value!)">{{ label }}</button></div><p v-if="!types.length" class="empty-selection">未选择作品类型，应用后无作品</p></div></section>
   <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'artists'" @click="expanded = expanded === 'artists' ? '' : 'artists'">画师 <small>{{ artistSelection.all ? '全部画师' : selectionCount(artistSelection, artistCandidates.map(item => item.value)) + ' 位已选' }}</small><Icon name="down" /></button><div v-if="expanded === 'artists'" class="filter-section-body"><FilterCandidates :scroll-element="scrollElement" label="画师" :candidates="artistCandidates" :selection="artistSelection" :loading="artistLoading" :refreshing="catalogue.artists.loading && !artistLoading" :error="artistError" @change="artistSelection = $event" @retry="loadArtists" /></div></section>
-  <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'tags'" @click="expanded = expanded === 'tags' ? '' : 'tags'">标签 <small>{{ tagSelection.all ? '全部标签' : selectionCount(tagSelection, tags) + ' 项已选' }}</small><Icon name="down" /></button><div v-if="expanded === 'tags'" class="filter-section-body"><small>匹配任意一个标签；候选来自全部本地作品。</small><FilterCandidates :scroll-element="scrollElement" label="标签" :candidates="tagCandidates" :selection="tagSelection" :loading="tagLoading" :refreshing="catalogue.tags.loading && !tagLoading" :error="tagError" @change="tagSelection = $event" @retry="loadTags" /></div></section>
+  <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'tags'" @click="expanded = expanded === 'tags' ? '' : 'tags'">标签 <small>{{ tagSelection.all ? '全部标签' : selectionCount(tagSelection, tags) + ' 项已选' + (tagMode === 'all' ? ' · 同时满足' : '') }}</small><Icon name="down" /></button><div v-if="expanded === 'tags'" class="filter-section-body"><div class="filter-chips tag-mode-chips" role="group" aria-label="标签匹配模式"><button class="filter-chip" :class="{active: tagMode === 'any'}" :aria-pressed="tagMode === 'any'" @click="tagMode = 'any'">匹配任意（或）</button><button class="filter-chip" :class="{active: tagMode === 'all'}" :aria-pressed="tagMode === 'all'" @click="tagMode = 'all'">同时满足（且）</button></div><small class="tag-mode-hint">{{ tagMode === 'any' ? '匹配任意一个已选标签；候选来自全部本地作品。' : tagSelection.excluded ? '当前为反选排除状态；将排除包含任一未选标签的作品。' : '作品必须同时包含全部已选标签；候选来自全部本地作品。' }}</small><FilterCandidates :scroll-element="scrollElement" label="标签" :candidates="tagCandidates" :selection="tagSelection" :loading="tagLoading" :refreshing="catalogue.tags.loading && !tagLoading" :error="tagError" @change="tagSelection = $event" @retry="loadTags" /></div></section>
   <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'dates'" @click="expanded = expanded === 'dates' ? '' : 'dates'">投稿时间 <small>{{ period || '不限' }}</small><Icon name="down" /></button><div v-if="expanded === 'dates'" class="filter-section-body"><select v-model="period" aria-label="投稿时间"><option value="">不限</option><option value="24h">24 小时内</option><option value="week">一周内</option><option value="month">一个月内</option><option value="half_year">半年内</option><option value="year">一年内</option><option value="custom">指定期间</option></select><p class="date-basis">按当前设备日期筛选；起止两天均包含。旧记录没有时区证据，仍按原记录时间保留。</p><div v-if="period === 'custom'" class="filter-dates"><label>从<input v-model="after" type="date"></label><label>到<input v-model="before" type="date"></label></div></div></section>
   <section class="filter-section"><button class="filter-section-title" :aria-expanded="expanded === 'rating'" @click="expanded = expanded === 'rating' ? '' : 'rating'">本地评分 <small>{{ ratings.length === 6 ? '全部' : ratings.length + ' 项已选' }}</small><Icon name="down" /></button>
     <div v-if="expanded === 'rating'" class="filter-section-body"><div class="filter-selection-actions"><button v-for="preset in ratingPresets" :key="preset.name" :aria-pressed="ratings.join() === preset.values.join()" @click="ratings = [...preset.values]">{{ preset.name }}</button></div><div class="filter-chips"><button v-for="n in levels" :key="n" class="filter-chip" :class="{active: ratings.includes(n)}" :aria-pressed="ratings.includes(n)" @click="toggleRating(n)">{{ n ? n + '★' : '未评 (0★)' }}</button></div></div></section>
@@ -130,4 +133,5 @@ onBeforeUnmount(() => { unsubscribe?.(); unsubscribeOrder?.(); document.querySel
 .scope-order { display: flex; align-items: center; gap: 8px; }
 .scope-error { margin: 4px 16px; color: var(--danger); }
 .filter-selection-actions{flex-wrap:wrap}.empty-selection{font-size:12px;color:var(--muted);margin:10px 0}
+.tag-mode-chips{margin-bottom:6px}.tag-mode-hint{margin-bottom:6px;color:var(--muted)}
 </style>
