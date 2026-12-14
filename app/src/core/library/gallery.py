@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased, defer, load_only, selectinload
 
 from ...security import sanitize_caption
 from .. import diagnostics
+from ..artist_order import ordered_ids, saved_order
 from ..archive_state import work_states
 from ..catalogue_revision import catalogue_revision
 from ..models import (
@@ -270,7 +271,7 @@ class GalleryQueryMixin:
                 "last_checked_at": artist.last_checked_at.isoformat() if artist.last_checked_at else None}
                 for artist in artists]
 
-    def artist_page(self, *, offset=0, limit=50, q="", compact=False):
+    def artist_page(self, *, offset=0, limit=50, q="", compact=False, sort="added_desc", pixiv_id=None):
         if offset < 0 or limit is not None and not 1 <= limit <= 100:
             raise ValueError("画师分页范围不合法")
         with self.database.read() as session:
@@ -297,22 +298,52 @@ class GalleryQueryMixin:
                         "limit": limit if limit is not None else total}
             statement = select(Artist).options(selectinload(Artist.policy))
             if q.strip():
-                statement = statement.where(or_(Artist.name.contains(q.strip(), autoescape=True),
-                    Artist.account.contains(q.strip(), autoescape=True)))
+                matches = [Artist.name.contains(q.strip(), autoescape=True),
+                           Artist.account.contains(q.strip(), autoescape=True)]
+                if pixiv_id is not None or q.strip().isdigit():
+                    matches.append(Artist.pixiv_user_id == (pixiv_id or q.strip()))
+                statement = statement.where(or_(*matches))
+            if sort == "custom":
+                # Sort narrow IDs first. Load profiles and previews only for the requested page.
+                saved, _ = saved_order(session)
+                ids = ordered_ids(saved, session.scalars(statement.with_only_columns(Artist.id)
+                    .order_by(Artist.added_at, Artist.id)))
+                page = ids[offset:offset + limit if limit is not None else None]
+                by_id = {artist.id: artist for artist in session.scalars(statement.where(Artist.id.in_(page)))}
+                return {"items": self._artist_views(session, [by_id[i] for i in page]), "total": len(ids),
+                        "offset": offset, "limit": limit if limit is not None else len(ids),
+                        "performance": "on_demand_scan"}
             if not q.strip():
                 from ..source_read_projection import artist_count
                 total = artist_count(session.connection())
             else:
                 # Explicit name/account search retains its scope-dependent count.
                 total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-            statement = statement.order_by(Artist.name, Artist.id).offset(offset)
+            order = {"name": (Artist.name, Artist.id), "added_asc": (Artist.added_at, Artist.id),
+                     "added_desc": (Artist.added_at.desc(), Artist.id.desc())}
+            statement = statement.order_by(*order[sort]).offset(offset)
             if limit is not None:
                 statement = statement.limit(limit)
             artists = list(session.scalars(statement))
             items = self._artist_views(session, artists)
             return {"items": items, "total": total, "offset": offset,
                     "limit": limit if limit is not None else total,
-                    "performance": "indexed_seek" if not q.strip() and offset == 0 and limit is not None else "on_demand_scan"}
+                    "performance": "indexed_seek" if sort == "name" and not q.strip() and offset == 0 and limit is not None else "on_demand_scan"}
+
+    def artist_order(self):
+        from ..source_read_projection import artist_totals
+        with self.database.read() as session:
+            saved, version = saved_order(session)
+            statement = select(
+                Artist.id, Artist.pixiv_user_id, Artist.name, Artist.avatar_path, Artist.added_at, TrackingPolicy.mode
+            ).outerjoin(TrackingPolicy, TrackingPolicy.artist_id == Artist.id).order_by(Artist.added_at, Artist.id)
+            rows = {row.id: row for row in session.execute(statement)}
+            totals = artist_totals(session.connection(), list(rows))
+            return {"order_version": version, "items": [
+                {"id": row.id, "pixiv_id": row.pixiv_user_id, "name": row.name,
+                 "avatar": media_url(row.avatar_path), "work_count": totals.get(row.id, {}).get("total", 0),
+                 "mode": row.mode or "stopped", "added_at": row.added_at.isoformat()}
+                for row in (rows[i] for i in ordered_ids(saved, rows))]}
 
     def artist_detail(self, artist_id):
         with self.database.read() as session:

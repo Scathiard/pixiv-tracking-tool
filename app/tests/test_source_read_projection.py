@@ -328,7 +328,7 @@ def test_artist_catalogue_count_and_name_order_are_indexed_and_transactional(arc
         session.add_all([Artist(id=1, pixiv_user_id='a', name='A'), Artist(id=2, pixiv_user_id='b', name='A'),
             Artist(id=3, pixiv_user_id='c', name='B')])
     assert Library(archive).artist_page(limit=2)['total'] == 3
-    assert [row['id'] for row in Library(archive).artist_page(limit=2)['items']] == [1, 2]
+    assert [row['id'] for row in Library(archive).artist_page(limit=2, sort="name")['items']] == [1, 2]
     with pytest.raises(RuntimeError):
         with archive.write() as session:
             session.add(Artist(id=4, pixiv_user_id='d', name='D'))

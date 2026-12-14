@@ -15,6 +15,7 @@ from starlette.datastructures import QueryParams
 from starlette.responses import Response
 
 from ..core.library import LibraryFilter
+from ..core.artist_order import save_order
 from ..core.read_projection import CursorExpired
 from ..core.read_control import local_read, run_read, ReadCancelled, LocalReadBusy
 from ..core import diagnostics
@@ -89,6 +90,11 @@ class ScopeEdit(BaseModel):
 
 class ScopeOrder(BaseModel):
     ids: list[str] = Field(max_length=50)
+
+
+class ArtistOrderEdit(BaseModel):
+    ids: list[int]
+    expected_version: str | None = None
 
 
 class BuiltinScopesEdit(BaseModel):
@@ -182,7 +188,7 @@ def create_router(get_runtime):
     router = APIRouter()
     from .settings_api import create_settings_router
     router.include_router(create_settings_router(get_runtime))
-    from .artists_api import create_artists_router
+    from .artists_api import artist_identity, create_artists_router
     router.include_router(create_artists_router(get_runtime))
 
     def runtime():
@@ -605,9 +611,28 @@ def create_router(get_runtime):
     @router.get("/api/artists")
     @local_read(get_runtime)
     def artists(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
-                q: str = Query("", max_length=200), compact: bool = False):
-        page = runtime().library.artist_page(offset=offset, limit=limit, q=q, compact=compact)
+                q: str = Query("", max_length=200), compact: bool = False,
+                sort: Literal["added_desc", "added_asc", "name", "custom"] = "added_desc"):
+        try:
+            pixiv_id = None if compact else artist_identity(q)
+        except ValueError:
+            pixiv_id = None  # A partially typed URL is still a valid local search.
+        page = runtime().library.artist_page(offset=offset, limit=limit, q=q, compact=compact,
+                                             sort=sort, pixiv_id=pixiv_id)
         return page if compact else with_media(page)
+
+    @router.get("/api/artists/order")
+    @local_read(get_runtime)
+    def artist_order():
+        return with_media(runtime().library.artist_order())
+
+    @router.put("/api/artists/order")
+    def update_artist_order(body: ArtistOrderEdit):
+        with runtime().database.write() as session:
+            result = save_order(session, body.ids, body.expected_version)
+            if result is None:
+                raise HTTPException(409, "其他设备刚更新过画师顺序，请重新打开排序")
+            return result
 
     @router.get("/api/artists/search")
     def search_artist(query: str = Query(..., min_length=1, max_length=200)):
