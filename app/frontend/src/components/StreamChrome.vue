@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, provide, ref, watch} from 'vue'
 import {api} from '../api'
 import {workDetail} from '../state/workCache'
 import type {Artist, PageData, WorkDetail} from '../types'
@@ -11,6 +11,7 @@ import MediaScrubber from './MediaScrubber.vue'
 import HandModeButton from './HandModeButton.vue'
 import RestrictionBadge from './RestrictionBadge.vue'
 import { activeUgoira } from '../state/activeUgoira'
+import {streamControlsLockedKey} from '../state/streamReader'
 
 const props = defineProps<{
   page: PageData | null; rating: number; ratingBusy: boolean; order: string; total: number; totalExact: boolean; ordinalKnown: boolean
@@ -20,6 +21,8 @@ const emit = defineEmits<{
   rate: [workId: number, stars: number]; back: []; order: [value: string]; artist: [id: number]; manage: []; tag: [tag: string]
   navigate: [delta: number]; scrub: [page: number]; scrubEnd: [page: number]; message: [text: string]; retry: []; cancel: []; panel: [open: boolean]
 }>()
+const controlsLocked = ref(false)
+provide(streamControlsLockedKey, controlsLocked)
 const detail = ref<WorkDetail | null>(null), artist = ref<Artist | null>(null)
 const metadataError = ref(''), opened = ref(false), avatarFailed = ref(false)
 const sheet = ref<HTMLElement | null>(null), trigger = ref<HTMLButtonElement | null>(null)
@@ -166,7 +169,7 @@ onBeforeUnmount(() => { ++motionSerial; releaseDrag(); clearTimeout(settleTimer)
     <div v-if="activity.phase || activity.error" class="stream-activity" role="status">
       <span>{{ activity.error || activity.phase }}</span><button v-if="activity.error" @click="emit('retry')">重试</button><button @click="emit('cancel')">取消</button>
     </div>
-    <div class="stream-bottom" :inert="opened || inactive ? true : undefined">
+    <div class="stream-bottom" :inert="opened || inactive || controlsLocked ? true : undefined">
       <div v-if="ugoiraControl" class="stream-scrubber">
         <MediaScrubber
           playable
