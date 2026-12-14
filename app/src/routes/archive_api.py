@@ -91,7 +91,16 @@ class ScopeOrder(BaseModel):
     ids: list[str] = Field(max_length=50)
 
 
+class BuiltinScopesEdit(BaseModel):
+    hidden: list[Literal["recent", "favorites"]]
+
+
 SAVED_SCOPES = "cfg:saved_scopes_v1"
+HIDDEN_BUILTINS = "cfg:hidden_builtin_scopes_v1"
+
+
+def normalize_builtins(hidden):
+    return [name for name in ("recent", "favorites") if name in hidden]
 
 
 def saved_scopes(session):
@@ -232,7 +241,16 @@ def create_router(get_runtime):
     @local_read(get_runtime)
     def list_scopes():
         with runtime().database.read() as session:
-            return {"items": saved_scopes(session)}
+            record = session.get(ApplicationState, HIDDEN_BUILTINS)
+            return {"items": saved_scopes(session),
+                    "hidden_builtins": normalize_builtins(record.value) if record else []}
+
+    @router.put("/api/library/scopes/builtins")
+    def set_builtin_scopes(body: BuiltinScopesEdit):
+        hidden = normalize_builtins(body.hidden)
+        with runtime().database.write() as session:
+            session.merge(ApplicationState(key=HIDDEN_BUILTINS, value=hidden))
+        return {"hidden_builtins": hidden}
 
     @router.post("/api/library/scopes")
     def save_scope(body: ScopeEdit):

@@ -10,7 +10,8 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SettingTooltip from '../components/SettingTooltip.vue'
 import { readerHand } from '../state/handMode'
 import { DEFAULT_UNDERLAY_DELAY_MS, MAX_UNDERLAY_DELAY_MS, underlayDelayPreference } from '../state/readerMedia'
-defineProps<{galleryMode: string}>()
+import { builtinScopes, type BuiltinScope } from '../state/savedScopes'
+defineProps<{galleryMode: string; hiddenBuiltins: BuiltinScope[] | null; savingBuiltins: boolean}>()
 interface Settings {
   autostart?: {supported: boolean; enabled: boolean; executable: string; reason: string}
   login: {status: 'logged_in' | 'offline' | 'pending'; account_id: string | null}
@@ -22,7 +23,7 @@ interface Statistics {
   calculated_at: string
   stats: {artists: number; works: number; downloaded_pages: number; registered_originals?: number; verified_originals?: number; missing_originals?: number; unverified_originals?: number}
 }
-const emit = defineEmits<{task: [kind: string, workId?: number]; theme: [theme: 'dark' | 'light', event: MouseEvent]; galleryMode: [value: string]; message: [text: string, isError?: boolean]}>()
+const emit = defineEmits<{builtin: [id: BuiltinScope, hidden: boolean]; task: [kind: string, workId?: number]; theme: [theme: 'dark' | 'light', event: MouseEvent]; galleryMode: [value: string]; message: [text: string, isError?: boolean]}>()
 const settings = ref<Settings | null>(null), loading = ref(true), error = ref(''), port = ref(''), pendingPath = ref(''), busy = ref(false)
 const sourcesOpen = ref(false), interval = ref(''), intervalUnit = ref<'minutes' | 'hours'>('minutes')
 function openSources(open: boolean) { sourcesOpen.value = open; void nextTick(() => document.querySelector('.settings-page')?.scrollTo({top:0})) }
@@ -202,6 +203,15 @@ onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads
       <div class="settings-card"><div><h3>访问端口<SettingTooltip label="访问端口" text="保存的是下次启动的端口。重启前继续使用当前端口，重启后用新地址访问。" /></h3><p>当前使用 {{ settings.current_port }}；修改后重启程序才会生效。</p></div><div class="settings-controls"><input v-model="port" type="number" min="1024" max="65535" aria-label="下次启动端口"><button :disabled="busy" @click="savePort">保存端口</button></div></div>
       <div class="settings-card settings-stack"><div><h3>手机访问<SettingTooltip label="手机访问" text="在手机浏览器打开这里的地址。连接同一局域网后即可阅览本地图库。" /></h3><p>电脑和手机连接同一局域网，在手机浏览器打开以下当前端口地址。</p></div><div v-for="address in settings.lan_urls || []" :key="address" class="lan-address"><a :href="address">{{ address }}</a><button @click="copyAddress(address)">复制地址</button></div><p v-if="!settings.lan_urls?.length">暂未发现可用局域网地址，请检查电脑的网络连接。</p></div>
       <h2 class="settings-section-title">界面</h2>
+      <div class="settings-card">
+        <div><h3>侧栏内置范围<SettingTooltip label="侧栏内置范围" text="只改变侧栏入口，作品和收藏不受影响。其他设备刷新后生效。" /></h3>
+          <p>点亮要显示的范围。「全部作品」始终保留。</p></div>
+        <div class="theme-choices" role="group" aria-label="侧栏内置范围">
+          <button v-for="item in builtinScopes" :key="item.id" type="button" :disabled="!hiddenBuiltins || savingBuiltins"
+            :class="{active: !hiddenBuiltins?.includes(item.id)}" :aria-pressed="!hiddenBuiltins?.includes(item.id)"
+            @click="emit('builtin', item.id, !hiddenBuiltins?.includes(item.id))">{{ item.name }}</button>
+        </div>
+      </div>
       <div class="settings-card"><div><h3>筛选标签排序<SettingTooltip label="筛选标签排序" text="决定筛选框里的标签排列方式，保存在当前浏览器。" /></h3><p>按本地作品数量或标签名称排列，偏好保存在当前浏览器。</p></div><select :value="tagOrder" aria-label="筛选标签排序" @change="changeTagOrder"><option value="count">按作品量从多到少</option><option value="name">按标签名称</option></select></div>
       <div class="settings-card"><div><h3>图库浏览方式<SettingTooltip label="图库浏览方式" text="连续滚动按需读取后续作品，页码模式支持跳页。偏好保存在当前浏览器。" /></h3><p>连续滚动会按需读取作品；页码模式可直接跳页。</p></div><select :value="galleryMode" aria-label="图库浏览方式" @change="emit('galleryMode', ($event.target as HTMLSelectElement).value)"><option value="scroll">连续滚动</option><option value="50">50 件 / 页</option><option value="100">100 件 / 页</option><option value="200">200 件 / 页</option><option value="500">500 件 / 页</option></select></div>
       <div class="settings-card"><div><h3>外观<SettingTooltip label="外观" text="深色和浅色只改变当前浏览器的显示。" /></h3><p>选择适合当前环境的阅读配色。</p></div><div class="theme-choices"><button :class="{active: theme === 'dark'}" :aria-pressed="theme === 'dark'" @click="theme = 'dark'; emit('theme', 'dark', $event)">深色</button><button :class="{active: theme === 'light'}" :aria-pressed="theme === 'light'" @click="theme = 'light'; emit('theme', 'light', $event)">浅色</button></div></div>

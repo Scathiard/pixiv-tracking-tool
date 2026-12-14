@@ -29,7 +29,7 @@ import HandModeButton from './components/HandModeButton.vue'
 import { createLiveScrubController } from './state/scrubber'
 import { activeUgoira } from './state/activeUgoira'
 import { readerHand } from './state/handMode'
-import { scopeQuery, type SavedScope } from './state/savedScopes'
+import { builtinScopes, scopeQuery, type SavedScope } from './state/savedScopes'
 import RestrictionBadge from './components/RestrictionBadge.vue'
 import Icon from './components/Icon.vue'
 import BrandMark from './components/BrandMark.vue'
@@ -54,6 +54,7 @@ const filterOpen = ref(false), infoOpen = ref(false), notification = ref(''), er
 const scopes = ref<SavedScope[]>([])
 const editingScope = ref<SavedScope | 'new' | null>(null)
 const deletingScope = ref<SavedScope | null>(null)
+const hidingBuiltin = ref<typeof builtinScopes[number] | null>(null)
 const selectedScope = computed(() => {
   const id = new URLSearchParams(scope.value).get('scope_id')
   return id ? scopes.value.find(entry => entry.id === id) : undefined
@@ -231,7 +232,13 @@ const {
   editFilter, filter, gallery, galleryFocused, galleryPage, galleryTotal, moveScope,
   openArtistGallery, openFromGallery, openScope, recoveredGallery, saveScope, search,
   showArtists, showSettings, sort, tagFilter, updateRailCounts,
+  hiddenBuiltins, savingBuiltins, setBuiltinHidden,
 } = galleryCtrl
+const visibleBuiltins = computed(() => builtinScopes.filter(item => !hiddenBuiltins.value?.includes(item.id)))
+function confirmHideBuiltin() {
+  if (hidingBuiltin.value) void setBuiltinHidden(hidingBuiltin.value.id, true)
+  hidingBuiltin.value = null
+}
 const {
   bookmarkPage, bookmarkSync, changeOrdinaryOrder, hidden, loadInfo, managePage, openFolder, rateWork, remove, task,
 } = readerCtrl
@@ -332,7 +339,15 @@ onBeforeUnmount(() => {
         <div class="sidebar-head"><button class="brand" @click="navHome" aria-label="返回我的图库" title="返回我的图库"><BrandMark /><span class="sidebar-label"><span class="brand-pixiv">Pixiv</span>Tracker</span></button><button class="sidebar-toggle" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" @click="toggleSidebar"><Icon :name="sidebarCollapsed ? 'right' : 'left'" /></button><button class="mobile-close" aria-label="关闭菜单" @click="closeMobileMenu"><Icon name="close" /></button></div>
         <label v-if="!sidebarCollapsed || mobileMenuOpen" class="search-field side-search"><Icon name="search" /><input v-model="searchText" type="search" placeholder="搜索作品、画师或标签" aria-label="搜索作品、画师或标签" @compositionstart="composing = true" @compositionend="composing = false; search()" @input="search"></label><button v-else class="side-search-trigger" aria-label="展开侧栏并搜索" title="搜索" @click="toggleSidebar"><Icon name="search" /></button>
         <nav class="sidebar-nav" aria-label="主导航"><button :class="{selected: section === 'library' && mode !== 'feed'}" title="作品" @click="navHome"><Icon name="grid" /><span class="sidebar-label">作品</span></button><button :class="{selected: section === 'artists'}" title="画师" @click="navArtists"><Icon name="artists" /><span class="sidebar-label">画师</span></button><button :class="{selected: section === 'library' && mode === 'feed'}" title="流式阅览" :disabled="section === 'library' && !total" @click="navFeed"><Icon name="flow" /><span class="sidebar-label">流式阅览</span></button><button :class="{selected: section === 'settings'}" title="设置" @click="navSettings"><Icon name="settings" /><span class="sidebar-label">设置</span></button></nav>
-        <div class="sidebar-divider" /><div class="sidebar-group-label sidebar-label">图库范围</div><nav class="sidebar-nav sidebar-scopes" aria-label="图库范围"><button :class="{selected: section === 'library' && !selectedScope && currentRail() === 'all'}" :aria-pressed="!selectedScope && currentRail() === 'all'" title="全部作品" @click="navRail('all')"><Icon name="grid" /><span class="sidebar-label">全部作品</span><small class="sidebar-label">{{ railCounts.all ?? '—' }}</small></button><button :class="{selected: section === 'library' && !selectedScope && currentRail() === 'recent'}" :aria-pressed="!selectedScope && currentRail() === 'recent'" title="最近存入" @click="navRail('recent')"><Icon name="clock" /><span class="sidebar-label">最近存入</span><small class="sidebar-label">{{ railCounts.recent ?? '—' }}</small></button><button :class="{selected: section === 'library' && !selectedScope && currentRail() === 'favorites'}" :aria-pressed="!selectedScope && currentRail() === 'favorites'" title="收藏" @click="navRail('favorites')"><Icon name="heart" /><span class="sidebar-label">收藏</span><small class="sidebar-label">{{ railCounts.favorites ?? '—' }}</small></button>
+        <div class="sidebar-divider" /><div class="sidebar-group-label sidebar-label">图库范围</div><nav class="sidebar-nav sidebar-scopes" aria-label="图库范围"><button :class="{selected: section === 'library' && !selectedScope && currentRail() === 'all'}" :aria-pressed="!selectedScope && currentRail() === 'all'" title="全部作品" @click="navRail('all')"><Icon name="grid" /><span class="sidebar-label">全部作品</span><small class="sidebar-label">{{ railCounts.all ?? '—' }}</small></button>
+          <div v-for="item in visibleBuiltins" :key="item.id" class="saved-scope-row">
+            <button class="scope-name" :class="{selected: section === 'library' && !selectedScope && currentRail() === item.id}"
+              :aria-pressed="!selectedScope && currentRail() === item.id" :title="item.name" @click="navRail(item.id)">
+              <Icon :name="item.icon" /><span class="sidebar-label">{{ item.name }}</span><small class="sidebar-label">{{ railCounts[item.id] ?? '—' }}</small>
+            </button>
+            <div class="scope-actions"><button :disabled="!hiddenBuiltins || savingBuiltins" :aria-label="'隐藏 ' + item.name"
+              title="从侧栏隐藏" @click="hidingBuiltin = item"><Icon name="close" /></button></div>
+          </div>
           <div v-for="item in scopes" :key="item.id" class="saved-scope-row">
             <button class="scope-name" :class="{selected: selectedScope?.id === item.id && section === 'library'}" :title="item.name" @click="openScope(item)"><Icon name="filter" /><span class="sidebar-label">{{ item.name }}</span></button>
             <div class="scope-actions"><button :aria-label="'流式阅览 ' + item.name" title="流式阅览" @click="openScope(item, true)"><Icon name="play" /></button><button :aria-label="'编辑 ' + item.name" title="编辑范围" @click="editFilter(item)">✎</button><button :aria-label="'删除 ' + item.name" title="删除范围" @click="deletingScope = item"><Icon name="close" /></button></div>
@@ -402,14 +417,20 @@ onBeforeUnmount(() => {
       </main></template>
     </template>
     <ArtistsView v-else-if="section === 'artists'" :inert="mobileMenuOpen ? true : undefined" :artist-id="artistId" :navigation-artist-id="originArtistId" :navigation-pending="pending" :navigation-error="error" @retry-navigation="retryNavigation" @works="artistWorks" @work="artistWork" @message="message" @task-queued="taskPanel?.showTask($event)" />
-    <SettingsView v-else :inert="mobileMenuOpen ? true : undefined" :gallery-mode="continuous ? 'scroll' : String(pageSize)" @gallery-mode="changePageSize" @task="task" @theme="chooseTheme" @message="message" />
+    <SettingsView v-else :inert="mobileMenuOpen ? true : undefined" :gallery-mode="continuous ? 'scroll' : String(pageSize)"
+      :hidden-builtins="hiddenBuiltins" :saving-builtins="savingBuiltins" @builtin="setBuiltinHidden"
+      @gallery-mode="changePageSize" @task="task" @theme="chooseTheme" @message="message" />
     <Teleport to="body"><Transition name="filter-drawer"><FilterPanel v-if="filterOpen" :key="editingScope && editingScope !== 'new' ? editingScope.id : editingScope || scope"
       :query="editorQuery" :scope-name="editingScope === 'new' ? '' : editingScope?.name" :save-scope="saveScope"
+      :hidden-builtins="hiddenBuiltins" :saving-builtins="savingBuiltins" @restore="setBuiltinHidden($event, false)"
       :can-move-up="editorIndex > 0" :can-move-down="editorIndex >= 0 && editorIndex < scopes.length - 1"
       @move="moveScope" @apply="filter" @close="filterOpen = false" /></Transition></Teleport>
     <div v-if="notification" class="toast" :class="{error: notificationError}" :role="notificationError ? 'alert' : 'status'">{{ notification }}<button @click="notification = ''" aria-label="关闭提示"><Icon name="close" /></button></div>
   </div>
   <ZoomView v-if="zoomPage" :page="zoomPage" @close="zoomPage = null" />
+  <ConfirmDialog v-if="hidingBuiltin" title="隐藏内置范围" action="隐藏"
+    :description="'从侧栏隐藏「' + hidingBuiltin.name + '」？可随时在「＋ 添加范围」或设置的「界面」中恢复。'"
+    @cancel="hidingBuiltin = null" @confirm="confirmHideBuiltin" />
   <ConfirmDialog v-if="deletingScope" title="删除范围" :description="'从侧栏移除「' + deletingScope.name + '」。范围中的作品仍保存在图库。'" action="删除范围" @cancel="deletingScope = null" @confirm="deleteScope" />
   <ConfirmDialog v-if="removePrompt" title="永久删除作品" description="这会删除此作品的全部历史版本和本地文件，并阻止旧任务再次下载。" action="永久删除" danger @cancel="removePrompt = false" @confirm="remove" />
 </template>
