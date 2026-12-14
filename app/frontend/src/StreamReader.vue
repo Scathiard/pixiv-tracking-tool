@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import type {Anchor, PageData, PageLoader} from './types'
 import {prepareStreamDisplay} from './api'
 import {LatestIntent} from './interaction'
-import {StreamWheelDrag, STREAM_WHEEL_QUIET, STREAM_WHEEL_DISTANCE, STREAM_PULL_DISTANCE, streamCanCommit, streamDragOffset, streamIdentity, sameStreamWork, type StreamInitialOpening, type StreamNeighborLoader, type StreamCandidate} from './state/streamReader'
+import {streamControlsLockedKey, StreamWheelDrag, STREAM_WHEEL_QUIET, STREAM_WHEEL_DISTANCE, STREAM_PULL_DISTANCE, streamCanCommit, streamDragOffset, streamIdentity, sameStreamWork, type StreamInitialOpening, type StreamNeighborLoader, type StreamCandidate} from './state/streamReader'
 import StreamWorkPanel from './components/StreamWorkPanel.vue'
 
 const props = defineProps<{
@@ -19,6 +19,10 @@ interface Slot extends StreamCandidate {
 }
 const root = ref<HTMLDivElement | null>(null), slots = ref<Slot[]>([]), activeKey = ref('')
 const displacement = ref(0), settling = ref(false), booting = ref(false), notice = ref(''), navigationError = ref('')
+const controlsLocked = inject(streamControlsLockedKey, null)
+if (controlsLocked) watch(() => settling.value || !!props.inactive, locked => {
+  controlsLocked.value = locked
+}, {immediate: true, flush: 'sync'})
 const initialIntent = new LatestIntent(), wheelGesture = new StreamWheelDrag()
 const panels = new Map<string, InstanceType<typeof StreamWorkPanel>>()
 const candidates = new Map<number, {owner: string; controller: AbortController}>()
@@ -64,7 +68,7 @@ async function animate(to: number): Promise<boolean> {
   return new Promise(resolve => {
     completeAnimation = resolve
     settleTimer = window.setTimeout(() => {
-      completeAnimation = null; settling.value = false; resolve(serial === motion)
+      completeAnimation = null; resolve(serial === motion)
     }, 230)
   })
 }
@@ -166,18 +170,20 @@ async function release(delta: number, cancelled = false, threshold = STREAM_PULL
       else notice.value = text
       retryOrPrepareNeighbor(direction)
     }
-    if (displacement.value) await animate(0)
+    if (displacement.value && await animate(0)) settling.value = false
     queueNeighbors(); return
   }
   const previous = active.value
   if (!previous || !incoming) return
   rememberBoundary()
   const completed = await animate(-direction * height)
-  if (!completed || props.inactive || props.preloadPaused || activeKey.value !== previous.key) { displacement.value = 0; return }
+  if (!completed) return
+  // Release the controls and swap slots in the same Vue update.
+  settling.value = false
+  if (props.inactive || props.preloadPaused || activeKey.value !== previous.key) { displacement.value = 0; return }
   stopCandidates()
   // The arriving panel is kept mounted. Its viewport and image nodes become current in place.
   incoming.commit()
-  settling.value = false
   activeKey.value = incoming.key
   slots.value = slots.value.filter(slot => slot.key === incoming.key || slot.key === previous.key)
   previous.position = -direction; incoming.position = 0
@@ -333,6 +339,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   mounted = false; initialIntent.cancel(); stopMotion(); stopCandidates(); observer?.disconnect()
+  if (controlsLocked) controlsLocked.value = false
   document.removeEventListener('visibilitychange', visibilityChanged); window.removeEventListener('archive-updated', archiveUpdated)
 })
 defineExpose({readAnchor: () => panel()?.readAnchor() || null, jump, hasLoadedPage: (page: number) => panel()?.hasLoadedPage(page) ?? false, scrubToPage: (page: number) => { panel()?.scrubToPage(page) }, navigateWork, stepPage: (direction: number) => panel()?.stepPage(direction),

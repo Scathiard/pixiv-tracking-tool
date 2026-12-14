@@ -16,7 +16,21 @@ export interface ActiveUgoiraHandle {
 
 export const activeUgoira = shallowRef<ActiveUgoiraHandle | null>(null)
 
-export function registerActiveUgoira(handle: ActiveUgoiraHandle) {
+export function syncActiveUgoira(handle: ActiveUgoiraHandle, state: {
+  suspendOriginal?: boolean
+  inactive?: boolean
+  streamLocked?: boolean
+}) {
+  if (state.suspendOriginal || !handle.ready || handle.frameCount <= 1) {
+    unregisterActiveUgoira(handle.token)
+    return
+  }
+  // Freeze both a mounted scrubber and its absence if the ZIP finishes mid-slide.
+  if (state.streamLocked) return
+  if (state.inactive) {
+    if (state.streamLocked === undefined) unregisterActiveUgoira(handle.token)
+    return
+  }
   activeUgoira.value = handle
 }
 

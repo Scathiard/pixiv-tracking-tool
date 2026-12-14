@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import MediaImage from '../MediaImage.vue'
 import Icon from './Icon.vue'
 import {
-  registerActiveUgoira,
+  syncActiveUgoira,
   unregisterActiveUgoira,
   updateActiveUgoira,
 } from '../state/activeUgoira'
+import { streamControlsLockedKey } from '../state/streamReader'
 import { advanceUgoiraClock, createUgoiraScrubSession } from '../state/ugoiraPlayback'
 import { extractZipEntries, mimeForFrame } from '../state/ugoiraZip'
 import type { PageData } from '../types'
@@ -53,7 +54,8 @@ let loadAbort: AbortController | null = null
 let tapTimer = 0
 let tapStart: { id: number; x: number; y: number; at: number } | null = null
 
-const isForeground = computed(() => !props.inactive && !props.suspendOriginal && !pageHidden.value)
+const streamLocked = inject(streamControlsLockedKey, null)
+const isForeground = computed(() => !streamLocked?.value && !props.inactive && !props.suspendOriginal && !pageHidden.value)
 
 function stopLoop() {
   if (rafId) {
@@ -111,7 +113,7 @@ function setFrame(index: number) {
 }
 
 function togglePlay() {
-  if (!ready.value || frameCount.value <= 1) return
+  if (!isForeground.value || !ready.value || frameCount.value <= 1) return
   const next = scrubSession.togglePlay()
   playing.value = next
   updateActiveUgoira(token, { playing: next })
@@ -142,15 +144,11 @@ function endScrub(frame: number) {
 }
 
 function syncRegistration() {
-  if (!ready.value || frameCount.value <= 1 || props.inactive || props.suspendOriginal) {
-    unregisterActiveUgoira(token)
-    return
-  }
-  registerActiveUgoira({
+  syncActiveUgoira({
     token,
     workId: props.page.work_id,
     revisionId: props.page.revision_id ?? null,
-    ready: true,
+    ready: ready.value,
     playing: playing.value,
     frame: currentFrame.value,
     frameCount: frameCount.value,
@@ -158,7 +156,7 @@ function syncRegistration() {
     beginScrub,
     scrubTo,
     endScrub,
-  })
+  }, { suspendOriginal: props.suspendOriginal, inactive: props.inactive, streamLocked: streamLocked?.value })
 }
 
 function disposeBitmaps() {

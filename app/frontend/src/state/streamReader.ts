@@ -1,4 +1,8 @@
+import type {InjectionKey, Ref} from 'vue'
 import type {PageBatch, PageData, PageLoader} from '../types.ts'
+
+// Scoped to one StreamChrome and its slotted reader, never the ordinary reader.
+export const streamControlsLockedKey: InjectionKey<Ref<boolean>> = Symbol('streamControlsLocked')
 
 export const STREAM_PAGE_LIMIT = 120
 export const STREAM_PULL_DISTANCE = 120

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from src.core.database import ArchiveDatabase
 from src.routes.update_api import create_update_router
+from src.version import __version__
 from src.updater import (
     AppUpdater,
     cleanup_stale_updates,
@@ -89,7 +90,9 @@ def test_version_ordering_and_sha_extraction():
     assert parsed == sorted(parsed)
     assert all(item is not None for item in parsed)
 
-    assert current_release_version(Path("C:/Apps/PixivTracker_v0.2.3-test.2.exe")) in ("0.2.3-test.2", "0.2.3")
+    base = __version__.split("-test.", 1)[0]
+    assert current_release_version(Path(f"C:/Apps/PixivTracker_v{base}-test.2.exe")) == f"{base}-test.2"
+    assert current_release_version(Path("C:/Apps/PixivTracker_v0.0.1-test.2.exe")) == __version__
 
     sha = "a" * 64
     upper_sha = "A" * 64
