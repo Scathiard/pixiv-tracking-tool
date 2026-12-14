@@ -17,6 +17,7 @@ import {
   type PageBatch,
   type PageData,
   type WorkDetail,
+  type Section,
 } from '../types.ts'
 import { buildEntryQueryWithSavedAnchor, resolveSeedAnchor, type GalleryAnchorStore, type Ref } from './galleryController.ts'
 
@@ -34,7 +35,7 @@ export function shouldReturnToCachedGallery(params: {
   browserPath: string
   browserQuery: string
   ready: boolean
-  section: 'library' | 'artists' | 'settings'
+  section: Section
   mode: Mode
   cursorExpired: boolean
   currentScope: string
@@ -50,7 +51,7 @@ export function shouldReturnToCachedGallery(params: {
 }
 
 export function buildRouteTarget(params: {
-  section: 'library' | 'artists' | 'settings'
+  section: Section
   artistId: number | null
   mode: Mode
   scope: string
@@ -62,8 +63,8 @@ export function buildRouteTarget(params: {
   currentRevisionId?: string | null
 }): { path: string; query: Record<string, string | string[]> } {
   const path =
-    params.section === 'settings'
-      ? '/settings'
+    params.section === 'settings' || params.section === 'issues'
+      ? `/${params.section}`
       : params.section === 'artists'
         ? params.artistId
           ? `/artist/${params.artistId}`
@@ -100,7 +101,7 @@ export interface LifecycleControllerContext {
   error: Ref<string>
   mode: Ref<Mode>
   scope: Ref<string>
-  section: Ref<'library' | 'artists' | 'settings'>
+  section: Ref<Section>
   artistId: Ref<number | null>
   detailOrigin: Ref<'gallery' | 'feed' | 'artists'>
   originArtistId: Ref<number | null>
@@ -263,10 +264,10 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
     newContentAgain = false
     revealNewContent = false
     ctx.cancelRailRequest()
-    if (path === '/settings' || path === '/artists' || /^\/artist\/\d+$/.test(path)) {
+    if (path === '/issues' || path === '/settings' || path === '/artists' || /^\/artist\/\d+$/.test(path)) {
       navigation.cancel()
       ctx.cancelInfoRequest()
-      ctx.section.value = path === '/settings' ? 'settings' : 'artists'
+      ctx.section.value = path === '/issues' ? 'issues' : path === '/settings' ? 'settings' : 'artists'
       ctx.artistId.value = path.startsWith('/artist/') ? Number(path.split('/').at(-1)) : null
       ctx.ready.value = true
       ctx.pending.value = false

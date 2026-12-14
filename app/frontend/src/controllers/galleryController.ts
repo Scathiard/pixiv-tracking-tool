@@ -6,7 +6,7 @@ import { writeTagValues } from '../state/filterSelection.ts'
 import type { GallerySeed } from '../state/libraryEntry.ts'
 import { builtinScopes, scopeFilters, scopeQuery, type BuiltinScope, type SavedScope } from '../state/savedScopes.ts'
 import type { OrdinaryTarget } from '../state/ordinaryReading.ts'
-import type { GalleryBatch, Mode, WorkCard } from '../types.ts'
+import type { Section, GalleryBatch, Mode, WorkCard } from '../types.ts'
 
 export class GalleryAnchorStore {
   private readonly anchors = new Map<string, number>()
@@ -177,7 +177,7 @@ export interface GalleryControllerContext {
   error: Ref<string>
   mode: Ref<Mode>
   scope: Ref<string>
-  section: Ref<'library' | 'artists' | 'settings'>
+  section: Ref<Section>
   artistId: Ref<number | null>
   detailOrigin: Ref<'gallery' | 'feed' | 'artists'>
   originArtistId: Ref<number | null>
@@ -459,7 +459,7 @@ export function createGalleryController(ctx: GalleryControllerContext) {
     ctx.route(true)
   }
 
-  function showSettings() {
+  function showSettings(destination: 'settings' | 'issues' = 'settings') {
     rememberGalleryAnchor()
     clearSearchTimer()
     ctx.abortPreload()
@@ -468,7 +468,7 @@ export function createGalleryController(ctx: GalleryControllerContext) {
     ctx.cancelInfoRequest()
     ctx.pending.value = false
     ctx.error.value = ''
-    ctx.section.value = 'settings'
+    ctx.section.value = destination
     ctx.filterOpen.value = false
     ctx.infoOpen.value = false
     ctx.route(true)
