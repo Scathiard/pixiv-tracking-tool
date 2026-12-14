@@ -14,6 +14,7 @@ from sqlalchemy.orm import aliased
 
 from .models import ApplicationState, ArchiveIntent, Asset, Derivative, Operation, OperationItem, Work, WorkRevision, RevisionAsset, RevisionDerivative, utcnow
 from .media import CARD_MOTION_SPEC
+from .issues_config import exempt_ids
 from .tasks import ACTIVE
 
 
@@ -268,7 +269,8 @@ class MissingMediaMaintenance:
                 func.json_extract(Work.source_metadata, "$.source_updates").is_not(None),
                 func.json_extract(Work.source_metadata, "$.source_updates") != "{}"), "source")
             missing_assets = list({row.id: row for row in missing_assets + incomplete + pending_sources}.values())
-            remote = [row.id for row in missing_assets if not (
+            retained = exempt_ids(session)
+            remote = [row.id for row in missing_assets if row.id not in retained and not (
                 row.type == "ugoira" and row.original_backfill_requires_selection)]
             for name in ("remote", "incomplete", "source"):
                 windows[name]["matched"].intersection_update(remote)
