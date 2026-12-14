@@ -5,7 +5,7 @@ import './style.css'
 import { diagnostics, installBrowserObservers, browserError, category } from './diagnostics'
 const router = createRouter({history: createWebHistory(), routes: [
   {path: '/', component: App}, {path: '/flow', component: App}, {path: '/illust/:id', component: App},
-  {path: '/artists', component: App}, {path: '/artist/:id', component: App}, {path: '/settings', component: App},
+  {path: '/artists', component: App}, {path: '/artist/:id', component: App}, {path: '/issues', component: App}, {path: '/settings', component: App},
 ]})
 // Capability discovery runs independently; mounting never waits for diagnostics.
 const discovery = diagnostics.start()

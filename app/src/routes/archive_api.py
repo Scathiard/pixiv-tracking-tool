@@ -15,6 +15,8 @@ from starlette.datastructures import QueryParams
 from starlette.responses import Response
 
 from ..core.library import LibraryFilter
+from ..core.library import issues
+from ..core.issues_config import save_note
 from ..core.artist_order import save_order
 from ..core.read_projection import CursorExpired
 from ..core.read_control import local_read, run_read, ReadCancelled, LocalReadBusy
@@ -90,6 +92,15 @@ class ScopeEdit(BaseModel):
 
 class ScopeOrder(BaseModel):
     ids: list[str] = Field(max_length=50)
+
+
+class ExemptEdit(BaseModel):
+    work_ids: list[int] = Field(min_length=1, max_length=1000)
+    exempt: bool
+
+
+class ArtistNoteEdit(BaseModel):
+    note: str = Field(max_length=500)
 
 
 class ArtistOrderEdit(BaseModel):
@@ -659,6 +670,33 @@ def create_router(get_runtime):
             raise HTTPException(404, "画师不存在") from exc
         except RuntimeError as exc:
             raise HTTPException(409, safe_failure(exc)["message"]) from exc
+
+    @router.get("/api/issues/summary")
+    @local_read(get_runtime)
+    def issue_summary():
+        return issues.overview(runtime().library)
+
+    @router.get("/api/issues/overview")
+    @local_read(get_runtime)
+    def issue_overview(tab: Literal["missing", "partial", "preserved", "artists"] = "missing",
+                       include_exempt: bool = False, offset: int = Query(0, ge=0),
+                       limit: int = Query(50, ge=1, le=100)):
+        return with_media(issues.overview(runtime().library, tab, include_exempt, offset, limit))
+
+    @router.post("/api/issues/exempt")
+    def issue_exempt(body: ExemptEdit):
+        try:
+            return issues.set_exempt(runtime().library, body.work_ids, body.exempt)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.put("/api/issues/artists/{artist_id}/note")
+    def artist_note(artist_id: int, body: ArtistNoteEdit):
+        with runtime().database.write() as session:
+            try:
+                return save_note(session, artist_id, body.note)
+            except KeyError as exc:
+                raise HTTPException(404, "画师不存在") from exc
 
     @router.get("/api/library/source-status")
     @local_read(get_runtime)

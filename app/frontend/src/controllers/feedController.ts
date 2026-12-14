@@ -12,7 +12,7 @@ import {
   type ReadingVisit,
 } from '../state/reading.ts'
 import type { StreamCandidate, StreamInitialOpening, StreamNeighborLoader } from '../state/streamReader.ts'
-import type { Anchor, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
+import type { Section, Anchor, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
 import type { Ref } from './galleryController.ts'
 
 export interface StreamSource {
@@ -24,7 +24,7 @@ export interface StreamSource {
 export interface FeedControllerContext {
   mode: Ref<Mode>
   scope: Ref<string>
-  section: Ref<'library' | 'artists' | 'settings'>
+  section: Ref<Section>
   pending: Ref<boolean>
   error: Ref<string>
   total: Ref<number>

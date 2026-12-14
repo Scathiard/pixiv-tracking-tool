@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { write } from './api'
+import { api, write } from './api'
+import { LatestIntent } from './interaction'
+import type { IssueCounts, Section } from './types'
 import { archiveNotice, archiveStatus, localAssetReason, sourceInaccessible, sourceNotice, sourceStatusLabel, type Anchor, type Mode, type PageData, type PageLoader, type WorkDetail } from './types'
 import { observeCatalogueData, queueCatalogueUpdate } from './state/catalogue'
 import { warmFilterCatalogue, invalidateFilterCatalogue, disposeFilterCatalogue } from './state/filterCatalogue'
@@ -19,6 +21,7 @@ import StreamChrome from './components/StreamChrome.vue'
 import TaskPanel from './TaskPanel.vue'
 import ZoomView from './ZoomView.vue'
 import ArtistsView from './views/ArtistsView.vue'
+import IssuesView from './views/IssuesView.vue'
 import SettingsView from './views/SettingsView.vue'
 import UpgradeView, { type StartupStatus } from './views/UpgradeView.vue'
 import BookmarkButton from './components/BookmarkButton.vue'
@@ -42,7 +45,32 @@ import { createAppLifecycleController } from './controllers/appLifecycle.ts'
 
 const mode = ref<Mode>('gallery'), scope = ref(''), ready = ref(false), pending = ref(false), total = ref(0)
 const handMode = readerHand.value
-const section = ref<'library' | 'artists' | 'settings'>('library'), artistId = ref<number | null>(null)
+const section = ref<Section>('library'), artistId = ref<number | null>(null)
+const issueCounts = ref<IssueCounts | null>(null)
+const issueView = ref<InstanceType<typeof IssuesView> | null>(null)
+const summaryRequest = new LatestIntent()
+let issueTimer = 0
+async function refreshIssues() {
+  if (!ready.value || document.hidden) return
+  if (section.value === 'issues') {
+    summaryRequest.cancel()
+    return issueView.value?.load()
+  }
+  const ticket = summaryRequest.begin()
+  try {
+    const result = await api<{counts: IssueCounts}>('/api/issues/summary', {signal: ticket.signal})
+    if (ticket.current()) issueCounts.value = result.counts
+  } catch {
+    if (ticket.current()) issueCounts.value = null
+  }
+}
+function scheduleIssues() {
+  if (!issueTimer) issueTimer = window.setTimeout(() => { issueTimer = 0; void refreshIssues() }, 800)
+}
+watch([ready, section], ([active, page], [wasReady]) => {
+  if (page === 'issues') summaryRequest.cancel()
+  else if (active && (!wasReady || page === 'settings')) void refreshIssues()
+})
 const startup = ref<StartupStatus | null>(null)
 function upgraded() { window.location.reload() }
 const detailOrigin = ref<'gallery' | 'feed' | 'artists'>('gallery'), originArtistId = ref<number | null>(null)
@@ -265,6 +293,7 @@ function navFeed() {
   void initialize(homeScope.value, '/flow', true)
 }
 function navSettings() { closeMobileMenu(); showSettings() }
+function navIssues() { closeMobileMenu(); showSettings('issues') }
 function navRail(rail: 'all' | 'recent' | 'favorites') { closeMobileMenu(); changeRail(rail) }
 function chooseTheme(theme: 'dark' | 'light', _event: MouseEvent) {
   document.body.dataset.theme = theme
@@ -318,9 +347,17 @@ watch([() => currentWork.value?.id, () => activePage.value?.work_id], () => page
 
 onMounted(() => {
   stopViewport = observeVisibleViewport()
+  window.addEventListener('archive-updated', scheduleIssues)
+  window.addEventListener('task-completed', scheduleIssues)
+  document.addEventListener('visibilitychange', scheduleIssues)
   void lifecycle.mount()
 })
 onBeforeUnmount(() => {
+  clearTimeout(issueTimer)
+  summaryRequest.cancel()
+  window.removeEventListener('archive-updated', scheduleIssues)
+  window.removeEventListener('task-completed', scheduleIssues)
+  document.removeEventListener('visibilitychange', scheduleIssues)
   pageScrubber.cancel()
   stopViewport?.()
   disposeFilterCatalogue()
@@ -338,7 +375,12 @@ onBeforeUnmount(() => {
       <div id="app-sidebar" class="sidebar-body">
         <div class="sidebar-head"><button class="brand" @click="navHome" aria-label="返回我的图库" title="返回我的图库"><BrandMark /><span class="sidebar-label"><span class="brand-pixiv">Pixiv</span>Tracker</span></button><button class="sidebar-toggle" :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'" @click="toggleSidebar"><Icon :name="sidebarCollapsed ? 'right' : 'left'" /></button><button class="mobile-close" aria-label="关闭菜单" @click="closeMobileMenu"><Icon name="close" /></button></div>
         <label v-if="!sidebarCollapsed || mobileMenuOpen" class="search-field side-search"><Icon name="search" /><input v-model="searchText" type="search" placeholder="搜索作品、画师或标签" aria-label="搜索作品、画师或标签" @compositionstart="composing = true" @compositionend="composing = false; search()" @input="search"></label><button v-else class="side-search-trigger" aria-label="展开侧栏并搜索" title="搜索" @click="toggleSidebar"><Icon name="search" /></button>
-        <nav class="sidebar-nav" aria-label="主导航"><button :class="{selected: section === 'library' && mode !== 'feed'}" title="作品" @click="navHome"><Icon name="grid" /><span class="sidebar-label">作品</span></button><button :class="{selected: section === 'artists'}" title="画师" @click="navArtists"><Icon name="artists" /><span class="sidebar-label">画师</span></button><button :class="{selected: section === 'library' && mode === 'feed'}" title="流式阅览" :disabled="section === 'library' && !total" @click="navFeed"><Icon name="flow" /><span class="sidebar-label">流式阅览</span></button><button :class="{selected: section === 'settings'}" title="设置" @click="navSettings"><Icon name="settings" /><span class="sidebar-label">设置</span></button></nav>
+        <nav class="sidebar-nav" aria-label="主导航"><button :class="{selected: section === 'library' && mode !== 'feed'}" title="作品" @click="navHome"><Icon name="grid" /><span class="sidebar-label">作品</span></button><button :class="{selected: section === 'artists'}" title="画师" @click="navArtists"><Icon name="artists" /><span class="sidebar-label">画师</span></button><button :class="{selected: section === 'library' && mode === 'feed'}" title="流式阅览" :disabled="section === 'library' && !total" @click="navFeed"><Icon name="flow" /><span class="sidebar-label">流式阅览</span></button>
+          <button :class="{selected: section === 'issues'}" title="异常管理" @click="navIssues">
+            <Icon name="issues" /><span class="sidebar-label">异常管理</span>
+            <small v-if="issueCounts?.attention_total" class="issue-badge">{{ issueCounts.attention_total }}</small>
+          </button>
+          <button :class="{selected: section === 'settings'}" title="设置" @click="navSettings"><Icon name="settings" /><span class="sidebar-label">设置</span></button></nav>
         <div class="sidebar-divider" /><div class="sidebar-group-label sidebar-label">图库范围</div><nav class="sidebar-nav sidebar-scopes" aria-label="图库范围"><button :class="{selected: section === 'library' && !selectedScope && currentRail() === 'all'}" :aria-pressed="!selectedScope && currentRail() === 'all'" title="全部作品" @click="navRail('all')"><Icon name="grid" /><span class="sidebar-label">全部作品</span><small class="sidebar-label">{{ railCounts.all ?? '—' }}</small></button>
           <div v-for="item in visibleBuiltins" :key="item.id" class="saved-scope-row">
             <button class="scope-name" :class="{selected: section === 'library' && !selectedScope && currentRail() === item.id}"
@@ -417,7 +459,12 @@ onBeforeUnmount(() => {
       </main></template>
     </template>
     <ArtistsView v-else-if="section === 'artists'" :inert="mobileMenuOpen ? true : undefined" :artist-id="artistId" :navigation-artist-id="originArtistId" :navigation-pending="pending" :navigation-error="error" @retry-navigation="retryNavigation" @works="artistWorks" @work="artistWork" @message="message" @task-queued="taskPanel?.showTask($event)" />
+    <IssuesView v-else-if="section === 'issues'" ref="issueView" :inert="mobileMenuOpen ? true : undefined"
+      :navigation-pending="pending" :navigation-error="error" @retry-navigation="retryNavigation"
+      @counts="issueCounts = $event" @works="openArtistGallery" @read="initialize('show_hidden=1', '/illust/' + $event, true)"
+      @message="message" @task-queued="taskPanel?.showTask($event)" />
     <SettingsView v-else :inert="mobileMenuOpen ? true : undefined" :gallery-mode="continuous ? 'scroll' : String(pageSize)"
+      :issue-counts="issueCounts" @issues="navIssues"
       :hidden-builtins="hiddenBuiltins" :saving-builtins="savingBuiltins" @builtin="setBuiltinHidden"
       @gallery-mode="changePageSize" @task="task" @theme="chooseTheme" @message="message" />
     <Teleport to="body"><Transition name="filter-drawer"><FilterPanel v-if="filterOpen" :key="editingScope && editingScope !== 'new' ? editingScope.id : editingScope || scope"
@@ -436,6 +483,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.sidebar-nav .issue-badge { padding: 2px 7px; border-radius: 12px; color: var(--accent); background: var(--surface2); font-weight: 600; }
+@media (min-width:761px) {
+  .sidebar-collapsed .sidebar-nav button[title="异常管理"] { position: relative; }
+  .sidebar-collapsed .sidebar-nav .issue-badge { position: absolute; top: -2px; right: 0; padding: 0 4px; font-size: 10px; }
+}
 .app-header .saved-scope-row { display: flex; min-width: 0; align-items: center; }
 .app-header .scope-name { flex: 1; min-width: 0; }
 .scope-name .sidebar-label { overflow: hidden; text-overflow: ellipsis; }

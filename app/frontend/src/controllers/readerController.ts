@@ -8,7 +8,7 @@ import {
   type OrdinaryTarget,
 } from '../state/ordinaryReading.ts'
 import { expiredReadingVisit, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
-import type { Anchor, CursorGalleryBatch, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
+import type { Section, Anchor, CursorGalleryBatch, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
 import { isOlderCatalogue } from '../types.ts'
 import type { Ref } from './galleryController.ts'
 
@@ -24,7 +24,7 @@ export interface ReaderBookmarkBridge {
 export interface ReaderControllerContext {
   mode: Ref<Mode>
   scope: Ref<string>
-  section: Ref<'library' | 'artists' | 'settings'>
+  section: Ref<Section>
   pending: Ref<boolean>
   error: Ref<string>
   total: Ref<number>

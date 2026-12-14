@@ -1,3 +1,7 @@
+export type Section = 'library' | 'artists' | 'issues' | 'settings'
+export type IssueTab = 'missing' | 'partial' | 'preserved' | 'artists'
+export type IssueCounts = Record<IssueTab | 'partial_exempt' | 'attention_total', number>
+
 export type Mode = 'gallery' | 'reader' | 'feed'
 export interface ArchiveState {
   state: 'complete' | 'partial' | 'unknown'; total: number; verified: number; missing: number; unknown: number

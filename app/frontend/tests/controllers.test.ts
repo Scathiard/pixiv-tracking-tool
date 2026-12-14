@@ -78,6 +78,13 @@ test('query builders preserve filter state cleanly while stripping volatile curs
   assert.equal(buildSortQuery('tags=a&page=2&as_of=x', 'rating_desc'), 'tags=a&sort=rating_desc')
 })
 
+test('issue navigation never inherits the current gallery filter or reader location', () => {
+  assert.deepEqual(buildRouteTarget({
+    section: 'issues', artistId: 10, mode: 'reader', scope: 'tags=old', detailOrigin: 'artists',
+    originArtistId: 10, galleryAnchor: 200, pageSize: 50, currentWorkId: 5, currentRevisionId: 'old',
+  }), {path: '/issues', query: {}})
+})
+
 test('shouldReturnToCachedGallery and buildRouteTarget mirror browser history return contract', () => {
   assert.equal(
     shouldReturnToCachedGallery({

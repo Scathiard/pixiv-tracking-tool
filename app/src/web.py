@@ -240,6 +240,7 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
         @application.get("/flow")
         @application.get("/artists")
         @application.get("/artist/{artist_id}")
+        @application.get("/issues")
         @application.get("/settings")
         @application.get("/illust/{work_id}")
         def reader_shell(work_id: int | None = None, artist_id: int | None = None):

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, write } from '../api'
 import { ReadLifecycle } from '../interaction'
 import { tagOrderPreference } from '../state/tagOrder'
-import SourceStatusOverview from '../components/SourceStatusOverview.vue'
+import type { IssueCounts } from '../types'
 import UpdateCard from '../components/UpdateCard.vue'
 import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -11,7 +11,7 @@ import SettingTooltip from '../components/SettingTooltip.vue'
 import { readerHand } from '../state/handMode'
 import { DEFAULT_UNDERLAY_DELAY_MS, MAX_UNDERLAY_DELAY_MS, underlayDelayPreference } from '../state/readerMedia'
 import { builtinScopes, type BuiltinScope } from '../state/savedScopes'
-defineProps<{galleryMode: string; hiddenBuiltins: BuiltinScope[] | null; savingBuiltins: boolean}>()
+defineProps<{issueCounts: IssueCounts | null; galleryMode: string; hiddenBuiltins: BuiltinScope[] | null; savingBuiltins: boolean}>()
 interface Settings {
   autostart?: {supported: boolean; enabled: boolean; executable: string; reason: string}
   login: {status: 'logged_in' | 'offline' | 'pending'; account_id: string | null}
@@ -23,10 +23,10 @@ interface Statistics {
   calculated_at: string
   stats: {artists: number; works: number; downloaded_pages: number; registered_originals?: number; verified_originals?: number; missing_originals?: number; unverified_originals?: number}
 }
-const emit = defineEmits<{builtin: [id: BuiltinScope, hidden: boolean]; task: [kind: string, workId?: number]; theme: [theme: 'dark' | 'light', event: MouseEvent]; galleryMode: [value: string]; message: [text: string, isError?: boolean]}>()
+const emit = defineEmits<{issues: []; builtin: [id: BuiltinScope, hidden: boolean]; task: [kind: string, workId?: number]; theme: [theme: 'dark' | 'light', event: MouseEvent]; galleryMode: [value: string]; message: [text: string, isError?: boolean]}>()
 const settings = ref<Settings | null>(null), loading = ref(true), error = ref(''), port = ref(''), pendingPath = ref(''), busy = ref(false)
-const sourcesOpen = ref(false), interval = ref(''), intervalUnit = ref<'minutes' | 'hours'>('minutes')
-function openSources(open: boolean) { sourcesOpen.value = open; void nextTick(() => document.querySelector('.settings-page')?.scrollTo({top:0})) }
+const interval = ref(''), intervalUnit = ref<'minutes' | 'hours'>('minutes')
+
 const {value: handMode, set: setHandMode} = readerHand
 const theme = ref<'dark' | 'light'>('dark')
 const tagOrder = ref(tagOrderPreference.get())
@@ -185,7 +185,7 @@ onMounted(() => { theme.value = document.body.dataset.theme === 'light' ? 'light
 onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads.dispose(); logReads.dispose(); statusReads.dispose(); statsReads.dispose(); autostartReads.dispose(); window.removeEventListener('focus', refreshAutostart); document.removeEventListener('visibilitychange', refreshAutostart) })
 </script>
 <template>
-  <section class="settings-page"><template v-if="sourcesOpen"><button class="text-link" @click="openSources(false)">← 返回设置</button><h1 class="sources-title">主站已无法访问</h1><SourceStatusOverview /></template><template v-else><div class="settings-heading"><h1>设置</h1><p class="sublead">管理连接、自动检查和本地存储。</p></div>
+  <section class="settings-page"><div class="settings-heading"><h1>设置</h1><p class="sublead">管理连接、自动检查和本地存储。</p></div>
     <p v-if="error" class="notice error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <div v-if="loading && !settings" class="empty">正在读取设置…</div>
     <template v-if="settings">
@@ -193,7 +193,15 @@ onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads
       <div class="settings-card settings-stack"><div class="setting-top"><div><h3>Pixiv 连接<SettingTooltip label="Pixiv 连接" text="连接后可检查新作、下载和同步红心。断网或未登录时，已有图库仍可阅读。" /></h3><p>{{ settings.login.status === 'logged_in' || auth?.logged_in ? `已连接${settings.login.account_id ? ` · ${settings.login.account_id}` : ''}` : settings.login.status === 'pending' || auth?.login_url ? '登录进行中' : '离线，本地图库仍可阅读' }}</p></div><button v-if="settings.login.status !== 'logged_in' && !auth?.logged_in" :disabled="busy" @click="login">{{ auth?.login_url ? '重新连接' : '连接 Pixiv' }}</button></div><div v-if="auth?.login_url" class="auth-flow"><a class="softbtn" :href="auth.login_url" target="_blank" rel="noopener noreferrer">打开 Pixiv 授权页面 <Icon name="external" /></a><p>授权后复制浏览器中的 callback 地址，粘贴到下面完成登录。</p><form @submit.prevent="submitCode"><input v-model="oauthCode" type="text" autocomplete="off" spellcheck="false" aria-label="授权回调地址或 code" placeholder="粘贴 callback 地址或 code"><button class="primary" :disabled="busy || !oauthCode.trim()" type="submit">提交回调</button></form></div><p v-if="auth?.login_error" class="error">{{ auth.login_error }}</p><p v-if="authError" class="muted" role="status">连接状态暂不可得：{{ authError }}；稍后会继续核对。</p></div>
       <div class="settings-card settings-stack"><div class="setting-top"><div><h3>自动检查<SettingTooltip label="自动检查" text="暂停只影响后续批次。保存新周期后，从保存时刻重新计算下次检查时间。" /></h3><p>{{ settings.automatic_paused ? '后续自动检查已暂停；当前批次继续。' : `每 ${settings.check_interval_minutes} 分钟检查一次。` }}</p><p>下次计划：{{ nextCheck(settings.next_check_at) }}{{ settings.automatic_paused ? '（暂停期间不启动）' : '' }}</p></div><button :disabled="busy" :aria-pressed="settings.automatic_paused" @click="pause">{{ settings.automatic_paused ? '恢复自动检查' : '暂停自动检查' }}</button></div><form class="settings-controls interval-controls" @submit.prevent="saveInterval"><label>检查周期 <input v-model="interval" type="number" min="1" :max="intervalUnit === 'hours' ? 720 : 43200" aria-label="检查周期"></label><select v-model="intervalUnit" aria-label="检查周期单位"><option value="minutes">分钟</option><option value="hours">小时</option></select><button :disabled="busy" type="submit">保存周期</button></form></div>
       <div class="settings-card settings-stack"><div><h3>手动管理<SettingTooltip label="手动管理" text="核对当前本地图库的来源、资料、收藏和文件，补齐可取得的缺项。图库越大，处理时间越长。" /></h3><p>核对画师主页和作品来源，检查已有存档、更新资料与收藏状态，并补齐可取得的缺项；已存内容继续保留。</p></div><div class="settings-controls wrap"><button class="primary" @click="emit('task', 'reconcile')">检查并补齐图库</button></div></div>
-      <SourceStatusOverview summary @open="openSources(true)" />
+      <div class="settings-card settings-stack">
+        <div class="setting-top">
+          <div><h3>异常管理<SettingTooltip label="异常管理" text="按作品缺项、来源状态与画师断联记录查看。已保留的残卷不计入待处理。" /></h3>
+            <p v-if="issueCounts">待补齐缺项 {{ issueCounts.missing }} · 绝版残卷 {{ issueCounts.partial }} · 已保留 {{ issueCounts.partial_exempt }} · 已保全绝版 {{ issueCounts.preserved }} · 异常画师 {{ issueCounts.artists }}</p>
+            <p v-else>前往工作台查看最新记录。</p>
+          </div>
+          <button @click="emit('issues')">前往异常管理工作台</button>
+        </div>
+      </div>
       <div class="settings-card settings-stack"><div class="setting-top"><div><h3>处理日志<SettingTooltip label="处理日志" text="显示后台任务及失败原因，可继续读取较早记录。" /></h3><p>查看最近的后台处理与失败原因，内容只读。</p></div><button :aria-expanded="logsOpen" @click="toggleLogs">{{ logsOpen ? '收起日志' : '查看日志' }}</button></div><div v-if="logsOpen" class="settings-log"><div class="settings-controls"><button :disabled="logsLoading" @click="loadLogs()">{{ logsLoading ? '正在读取…' : '刷新日志' }}</button></div><p v-if="logsError" class="error" role="alert">{{ logsError }} <button :disabled="logsLoading" @click="loadLogs(retryLogContinuation)">重试</button></p><p v-else-if="!logs && logsLoading" class="muted">正在读取处理日志…</p><template v-else-if="logs"><pre v-if="logs.lines.length">{{ logs.lines.join('\n') }}</pre><p v-else class="muted">暂无处理记录。</p><p v-if="logs.truncated" class="muted">仅显示最近任务的记录。</p><p v-if="!logs.details_complete" class="muted">详细记录尚未读完，可继续读取。</p><button v-if="logs.next_cursor" :disabled="logsLoading" @click="loadLogs(true)">{{ logsLoading ? '正在读取…' : '继续读取' }}</button></template></div></div>
       <h2 class="settings-section-title">日常运行</h2>
       <div class="settings-card"><div><h3>开机自启动<SettingTooltip label="开机自启动" text="仅正式打包的 Windows EXE 支持。开启后，登录 Windows 即启动当前程序路径。" /></h3><p>{{ settings.autostart?.reason || '登录 Windows 后自动启动当前 PixivTracker。' }}</p></div><button role="switch" aria-label="开机自启动" :aria-checked="!!settings.autostart?.enabled" :disabled="busy || !settings.autostart?.supported" @click="toggleAutostart">{{ settings.autostart?.enabled ? '已开启' : '已关闭' }}</button></div>
@@ -238,10 +246,10 @@ onBeforeUnmount(() => { stopped = true; clearTimeout(statusTimer); settingsReads
       </div>
       <p v-if="settings.version" class="settings-version muted">版本 {{ settings.version }}<template v-if="settings.build"> · 内部构建 {{ settings.build }}</template></p>
     </template>
-    </template><ConfirmDialog v-if="confirmPath" title="迁移本地图库" :description="`将图库从 ${settings?.data_root} 迁移到 ${pendingPath}。现有文件会移动到新位置，请确认当前没有运行中的任务。`" action="开始迁移" @cancel="confirmPath = false" @confirm="changePath" />
+    <ConfirmDialog v-if="confirmPath" title="迁移本地图库" :description="`将图库从 ${settings?.data_root} 迁移到 ${pendingPath}。现有文件会移动到新位置，请确认当前没有运行中的任务。`" action="开始迁移" @cancel="confirmPath = false" @confirm="changePath" />
   </section>
 </template>
 
 <style scoped>
-.sources-title{margin:15px 0 20px}.interval-controls{flex-wrap:wrap;margin-top:14px}.interval-controls label{display:flex;align-items:center;gap:8px;font-size:12px}.interval-controls select{width:80px}.stats-detail{margin-top:8px}.lan-address{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}.lan-address a{overflow-wrap:anywhere;font-size:13px}.lan-address button{font-size:12px}
+.interval-controls{flex-wrap:wrap;margin-top:14px}.interval-controls label{display:flex;align-items:center;gap:8px;font-size:12px}.interval-controls select{width:80px}.stats-detail{margin-top:8px}.lan-address{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}.lan-address a{overflow-wrap:anywhere;font-size:13px}.lan-address button{font-size:12px}
 </style>

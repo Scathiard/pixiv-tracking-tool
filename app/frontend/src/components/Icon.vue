@@ -1,10 +1,11 @@
 <script setup lang="ts">
-defineProps<{name: 'grid' | 'book' | 'flow' | 'artists' | 'settings' | 'heart' | 'search' | 'filter' | 'left' | 'right' | 'down' | 'close' | 'plus' | 'folder' | 'external' | 'refresh' | 'check' | 'pause' | 'play' | 'list' | 'zoom' | 'menu' | 'clock'}>()
+defineProps<{name: 'grid' | 'book' | 'flow' | 'artists' | 'issues' | 'settings' | 'heart' | 'search' | 'filter' | 'left' | 'right' | 'down' | 'close' | 'plus' | 'folder' | 'external' | 'refresh' | 'check' | 'pause' | 'play' | 'list' | 'zoom' | 'menu' | 'clock'}>()
 const paths: Record<string, string> = {
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   book: 'M4 4.5A2.5 2.5 0 0 1 6.5 2H20v18H6.5A2.5 2.5 0 0 1 4 17.5zM4 17.5A2.5 2.5 0 0 1 6.5 15H20',
   flow: 'M5 3v18M5 6h13l-3-3m3 3-3 3M10 13h9l-3-3m3 3-3 3M10 20h9l-3-3m3 3-3 3',
   artists: 'M16 20H3v-1a6.5 6.5 0 0 1 13 0v1zM9.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8a3 3 0 0 1 0 6m1 6h1v-1a5 5 0 0 0-3-4.6',
+  issues: 'M12 3 2 21h20L12 3zM12 10v4m0 3v.2',
   settings: 'M9 5.57L9.86 2.74L14.14 2.74L15 5.57L16.07 6.18L18.95 5.52L21.08 9.22L19.07 11.38L19.07 12.62L21.08 14.78L18.95 18.48L16.07 17.82L15 18.43L14.14 21.26L9.86 21.26L9 18.43L7.93 17.82L5.05 18.48L2.92 14.78L4.93 12.62L4.93 11.38L2.92 9.22L5.05 5.52L7.93 6.18ZM12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z',
   heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z',
   search: 'M10.8 18.1a7.3 7.3 0 1 0 0-14.6 7.3 7.3 0 0 0 0 14.6zM16.2 16.2 21 21',
