@@ -220,6 +220,16 @@ def create_app(runtime_factory=None, *, authenticate=True, schedule=True, readin
     application.add_middleware(diagnostics.DiagnosticHTTPMiddleware)
     application.include_router(create_diagnostic_router())
     application.mount("/static", StaticFiles(directory=resource_path("static")), name="static")
+
+    @application.get("/manifest.webmanifest")
+    def web_manifest():
+        return FileResponse(resource_path("static/manifest.webmanifest"), media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
+
+    @application.get("/apple-touch-icon.png")
+    def apple_touch_icon():
+        return FileResponse(resource_path("static/apple-touch-icon.png"), media_type="image/png")
+
     if reading_ui:
         frontend = Path(resource_path("frontend/dist"))
         if not (frontend / "index.html").is_file():
