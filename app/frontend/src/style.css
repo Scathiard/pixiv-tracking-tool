@@ -323,3 +323,19 @@ button,input,select,.card-picture{transition:background-color .18s ease,color .1
 .stream-immersive .task-status .task-track { margin: 0; height: 2px; }
 .stream-immersive .task-status .task-result, .stream-immersive .task-status .task-error { max-height: 44px; overflow: hidden; margin: 0; }
 .stream-immersive .task-status .task-primary ~ .task-result, .stream-immersive .task-status .task-primary ~ .task-error { display: none; }
+
+/* In standalone windows both the mobile header and the stream occupy the shell grid.
+   Fixed drawers and task indicators are positioned relative to the viewport instead. */
+@media (display-mode: standalone) {
+  :root { --app-top: env(safe-area-inset-top, 0px); }
+  .app-shell, .filter-overlay { padding-top: var(--app-top); }
+  .task-status { top: calc(var(--app-top) + 14px); }
+  .stream-immersive .task-status { top: var(--app-top); }
+}
+@media (display-mode: standalone) and (max-width: 760px) {
+  .sidebar-body, .sidebar-scrim {
+    top: calc(var(--app-top) + 50px);
+    height: calc(var(--app-height) - var(--app-top) - 50px);
+  }
+  .task-status { top: calc(var(--app-top) + 58px); }
+}

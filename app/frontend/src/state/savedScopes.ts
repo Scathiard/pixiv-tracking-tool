@@ -1,5 +1,11 @@
 import { readTagValues, writeTagValues } from './filterSelection.ts'
 
+export const builtinScopes = [
+  {id: 'recent', name: '最近存入', icon: 'clock'},
+  {id: 'favorites', name: '收藏', icon: 'heart'},
+] as const
+export type BuiltinScope = typeof builtinScopes[number]['id']
+
 export interface ScopeFilters {
   artist_ids?: number[]; artist_ids_exclude?: number[]; types?: string[]
   tags?: string[]; tags_exclude?: string[]; tag_mode?: 'any' | 'all'; ratings?: number[]

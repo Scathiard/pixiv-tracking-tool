@@ -5,9 +5,12 @@ import { orderedTags, tagOrderPreference } from './state/tagOrder'
 import { readTagValues, selectionCount, selectionQuery, writeTagValues, type FilterSelection } from './state/filterSelection'
 import FilterCandidates from './components/FilterCandidates.vue'
 import Icon from './components/Icon.vue'
+import { builtinScopes, type BuiltinScope } from './state/savedScopes'
 const props = defineProps<{query: string; scopeName?: string; saveScope: (name: string, query: string) => Promise<void>
+  hiddenBuiltins: BuiltinScope[] | null; savingBuiltins: boolean
   canMoveUp?: boolean; canMoveDown?: boolean}>()
-const emit = defineEmits<{apply: [query: string]; close: []; move: [delta: number]}>()
+const emit = defineEmits<{apply: [query: string]; close: []; move: [delta: number]; restore: [id: BuiltinScope]}>()
+const restorable = computed(() => builtinScopes.filter(item => props.hiddenBuiltins?.includes(item.id)))
 const current = new URLSearchParams(props.query)
 const naming = ref(props.scopeName !== undefined), name = ref(props.scopeName || '')
 const saving = ref(false), saveError = ref(''), nameInput = ref<HTMLInputElement | null>(null)
@@ -112,6 +115,13 @@ onMounted(async () => { unsubscribe = filterCatalogue.subscribe(value => { catal
 onBeforeUnmount(() => { unsubscribe?.(); unsubscribeOrder?.(); document.querySelector('#app')?.removeAttribute('inert'); void nextTick(() => previousFocus?.focus({preventScroll: true})) })
 </script>
 <template><div class="filter-overlay" role="presentation" @click.self="emit('close')"><section ref="dialog" class="filter-panel" role="dialog" aria-modal="true" aria-label="筛选作品" @keydown="key"><header class="filter-panel-head"><h2>{{ naming ? (scopeName ? '编辑范围' : '添加范围') : '筛选作品' }}</h2><button class="quiet" aria-label="关闭筛选" @click="emit('close')"><Icon name="close" /></button></header><p v-if="!naming" class="filter-panel-summary">已选 {{ selectedCount }} 项筛选条件</p><div ref="scrollElement" class="filter-scroll">
+  <section v-if="scopeName === '' && restorable.length" class="filter-section scope-editor">
+    <span>已隐藏的内置范围</span>
+    <div class="filter-chips">
+      <button v-for="item in restorable" :key="item.id" class="filter-chip" :disabled="savingBuiltins"
+        @click="emit('restore', item.id)">恢复{{ item.name }}</button>
+    </div>
+  </section>
   <section v-if="naming" class="filter-section scope-editor">
     <label>范围名称<input ref="nameInput" v-model="name" maxlength="32" placeholder="例如：高分漫画" @keyup.enter="save"></label>
     <label>搜索<input v-model="search" maxlength="200" type="search" placeholder="作品、画师或标签"></label>

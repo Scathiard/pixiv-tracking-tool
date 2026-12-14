@@ -7,6 +7,25 @@ from src.core.models import ApplicationState, Work
 from test_cursor_api import cursor_api, read
 
 
+def test_builtin_visibility_is_shared_and_independent_of_saved_scopes(cursor_api):
+    client, runtime = cursor_api
+    route = "/api/library/scopes"
+    assert read(client, route) == {"items": [], "hidden_builtins": []}
+    saved = client.post(route, json={"name": "测试收藏", "filters": {"favorites": True}}).json()["items"]
+    both = ["recent", "favorites"]
+    endpoint = route + "/builtins"
+    response = client.put(endpoint, json={"hidden": ["favorites", "recent", "favorites"]})
+    assert response.json() == {"hidden_builtins": both}
+    with runtime.database.read() as session:
+        assert session.get(ApplicationState, "cfg:hidden_builtin_scopes_v1").value == both
+    for bad in (["all"], ["recent", "other"], "favorites", None):
+        assert client.put(endpoint, json={"hidden": bad}).status_code == 422
+    assert read(client, route) == {"items": saved, "hidden_builtins": both}
+    for hidden in (["favorites"], []):
+        assert client.put(endpoint, json={"hidden": hidden}).is_success
+        assert read(client, route) == {"items": saved, "hidden_builtins": hidden}
+
+
 def test_rating_cursor_ties_unrated_and_live_membership(cursor_api):
     client, runtime = cursor_api
     with runtime.database.write() as session:

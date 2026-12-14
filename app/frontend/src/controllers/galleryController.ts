@@ -1,9 +1,10 @@
+import { ref } from 'vue'
 import { api, url } from '../api.ts'
 import { LatestIntent } from '../interaction.ts'
 import { freshLibraryQuery, positionKey } from '../positions.ts'
 import { writeTagValues } from '../state/filterSelection.ts'
 import type { GallerySeed } from '../state/libraryEntry.ts'
-import { scopeFilters, scopeQuery, type SavedScope } from '../state/savedScopes.ts'
+import { builtinScopes, scopeFilters, scopeQuery, type BuiltinScope, type SavedScope } from '../state/savedScopes.ts'
 import type { OrdinaryTarget } from '../state/ordinaryReading.ts'
 import type { GalleryBatch, Mode, WorkCard } from '../types.ts'
 
@@ -258,13 +259,35 @@ export function createGalleryController(ctx: GalleryControllerContext) {
     }
   }
 
+  const hiddenBuiltins = ref<BuiltinScope[] | null>(null)
+  const savingBuiltins = ref(false)
+
   async function loadScopes() {
     const before = ctx.scopes.value
+    const previousHidden = hiddenBuiltins.value
     try {
-      const result = await api<{ items: SavedScope[] }>('/api/library/scopes')
+      const result = await api<{ items: SavedScope[]; hidden_builtins?: BuiltinScope[] }>('/api/library/scopes')
       if (before === ctx.scopes.value) ctx.scopes.value = result.items
+      if (!savingBuiltins.value && previousHidden === hiddenBuiltins.value) {
+        hiddenBuiltins.value = result.hidden_builtins ?? []
+      }
     } catch (failure) {
       ctx.message(failure instanceof Error ? failure.message : '范围读取失败', true)
+    }
+  }
+
+  async function setBuiltinHidden(id: BuiltinScope, hide: boolean) {
+    const current = hiddenBuiltins.value
+    if (!current || savingBuiltins.value || current.includes(id) === hide) return
+    const hidden = builtinScopes.map(item => item.id).filter(key => key === id ? hide : current.includes(key))
+    savingBuiltins.value = true
+    try {
+      const result = await ctx.writeJson<{hidden_builtins: BuiltinScope[]}>('/api/library/scopes/builtins', {hidden}, 'PUT')
+      hiddenBuiltins.value = result.hidden_builtins
+    } catch (failure) {
+      ctx.message(failure instanceof Error ? failure.message : '侧栏范围保存失败', true)
+    } finally {
+      savingBuiltins.value = false
     }
   }
 
@@ -534,6 +557,9 @@ export function createGalleryController(ctx: GalleryControllerContext) {
     galleryFocused,
     galleryPage,
     galleryTotal,
+    hiddenBuiltins,
+    savingBuiltins,
+    setBuiltinHidden,
     loadScopes,
     moveScope,
     openArtistGallery,
