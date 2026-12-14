@@ -121,7 +121,6 @@ def run_tray(*, offline=False, instance=None):
         lifecycle.emit("service_ready", port=PORT, offline=offline)
         if instance is not None:
             instance.mark_ready(f"http://localhost:{PORT}")
-        _open_gallery()
     # 保持服务线程存活，直到安全收尾完成。
     def _start_web():
         shutdown_requested = None
