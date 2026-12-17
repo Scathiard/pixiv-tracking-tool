@@ -1,5 +1,27 @@
 # 更新日志 / Changelog
 
+## 0.2.4
+
+### 简体中文
+
+- 新增左侧栏「异常管理」一级入口与待处理角标，将原设置页来源清单升级为独立四栏工作台（待补齐缺项、绝版残卷、已保全绝版、异常画师）；支持局部多选批量重试、标记保留残卷以停止重复提醒（仅必要原件缺失归入残卷），以及为异常画师保存独立本地备注（恢复追踪或恢复访问后仍保留）；设置页精简为摘要跳转入口。
+- 优化画师管理页排版与交互：合并本地画师搜索与查找/添加新画师为单一搜索栏（输入即时优先筛选并高亮本地存档，按回车或点击按钮再查远端）；点击头像、画师名或「最近保存」旁的缩小版「查看全部作品」直达本地作品，低频管理按钮收进右上角 `⋯` 菜单。
+- 新增画师管理页排序（默认「最近添加」，支持最早添加、名称与自定义顺序）及独立轻量「调整顺序」模式，支持跨页拖拽（兼顾桌面鼠标与触屏）及置顶/上移/下移，顺序在电脑与手机间自动同步。
+- 支持从侧栏隐藏「最近存入」与「收藏」内置范围（始终保留「全部作品」），并可在侧栏「＋ 添加范围」及「设置 → 界面」两处一键恢复，不影响已有收藏与筛选。
+- 新增移动端 Web App 适配（安装清单、应用图标与独立窗口顶部安全区留白），支持在手机和平板浏览器通过「添加到主屏幕」以独立窗口打开（仍连接运行中的本地服务，不缓存离线图库）。
+- 调整启动行为：程序启动及开机自启时改为静默驻留系统托盘，不再自动弹出浏览器主页；点击托盘图标、托盘菜单或在后台运行时再次双击程序仍可正常唤起主页。
+- 修复流式阅览中浏览动图时无法通过上下滑或鼠标滚轮切换到相邻作品的问题。
+
+### English
+
+- Added a top-level **Issues** workbench in the sidebar with an attention counter badge, upgrading the former Settings source list into four tabs (Missing Items, Incomplete Unavailable Works, Preserved Unavailable Works, and Affected Artists), with local multi-select batch retry, incomplete-work retention to silence repeated alerts (counting only missing required originals), and independent local artist notes that persist across tracking recovery; Settings now keeps a compact summary link.
+- Refined the Artists page layout and search: merged local artist filtering and remote Pixiv lookup into a single search bar (highlighting local matches first and querying Pixiv on submit/click); clicking an artist's avatar, name, or the compact "All Works" button beside the recent strip opens local works directly, while lower-frequency management actions move into a `⋯` menu.
+- Added Artists page sorting (`Recently Added` by default, `Oldest Added`, `Name`, and `Custom Order`) and a lightweight reorder mode with cross-page pointer drag-and-drop (desktop and touch) and move buttons, synced across devices.
+- Added hide/restore controls for the built-in **Recent** and **Favorites** sidebar scopes (keeping **All Works** pinned), restorable from both `+ Add Scope` and `Settings → Interface` without affecting bookmarks or filters.
+- Added mobile Web App support (manifest, app icons, and standalone top safe-area inset) so phones and tablets can add the reader to the home screen and open it in a standalone window (requires the running local server with no offline media cache).
+- Changed startup behavior so launching the app or starting via Windows autostart stays quietly in the system tray instead of automatically opening a browser tab; clicking the tray icon, using the tray menu, or relaunching the executable while running still opens the gallery.
+- Fixed an issue in Stream Reader where viewing animated ugoira prevented vertical swipe and mouse-wheel navigation to adjacent works.
+
 ## 0.2.3
 
 ### 简体中文
