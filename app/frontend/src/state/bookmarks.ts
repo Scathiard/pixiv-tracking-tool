@@ -47,7 +47,7 @@ function unwrap(value: unknown): Incoming | null {
 }
 export function bookmarkState(id: number) {
   const state = states.get(id)
-  return state && writing.has(id) ? {...state, status: 'pending' as const} : state
+  return state && writing.has(id) ? {...state, status: 'pending' as const, kind: 'write' as const} : state
 }
 export function bookmarkBusy(id: number) { return writing.has(id) || states.get(id)?.status === 'pending' }
 export function bookmarkWriting(id: number) {

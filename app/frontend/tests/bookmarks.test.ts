@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {acceptsBookmarkUpdate, nextBookmarkIntent, showsBookmarkFact} from '../src/state/bookmarkRules.ts'
+import {acceptsBookmarkUpdate, hasKnownBookmarkFact, nextBookmarkIntent, showsBookmarkFact} from '../src/state/bookmarkRules.ts'
 import {requestId} from '../src/state/requestId.ts'
 
 test('request IDs use secure random bytes when randomUUID is unavailable', () => {
@@ -48,14 +48,33 @@ test('account changes and server restarts outrank older work versions', () => {
   assert.equal(acceptsBookmarkUpdate(first, {...first, current_account_id: 'account-b'}), false)
 })
 
-test('confirmed state alone lights the heart; click intent matches visible heart state', () => {
+test('verified fact stays visible across pending/failed states; unverified states stay off and click to add', () => {
   const fact = {value: true, status: 'confirmed', verified: true, fact_account_id: 'account-a', current_account_id: 'account-a'}
+  assert.equal(hasKnownBookmarkFact(fact), true)
   assert.equal(showsBookmarkFact(fact), true)
   assert.equal(nextBookmarkIntent(fact), false)
-  for (const status of ['pending', 'failed', 'unconfirmed', 'idle']) {
+  for (const status of ['pending', 'failed'] as const) {
+    assert.equal(hasKnownBookmarkFact({...fact, status}), true)
+    assert.equal(showsBookmarkFact({...fact, status}), true)
+    assert.equal(nextBookmarkIntent({...fact, status}), false)
+    assert.equal(hasKnownBookmarkFact({...fact, value: false, status}), true)
+    assert.equal(showsBookmarkFact({...fact, value: false, status}), false)
+    assert.equal(nextBookmarkIntent({...fact, value: false, status}), true)
+  }
+  for (const status of ['idle', 'unconfirmed'] as const) {
+    assert.equal(hasKnownBookmarkFact({...fact, status}), false)
     assert.equal(showsBookmarkFact({...fact, status}), false)
     assert.equal(nextBookmarkIntent({...fact, status}), true)
   }
+  assert.equal(hasKnownBookmarkFact({...fact, local_unknown: true, status: 'pending'}), false)
+  assert.equal(showsBookmarkFact({...fact, local_unknown: true, status: 'pending'}), false)
+  assert.equal(nextBookmarkIntent({...fact, local_unknown: true, status: 'pending'}), true)
+  assert.equal(hasKnownBookmarkFact({...fact, verified: false, status: 'pending'}), false)
+  assert.equal(showsBookmarkFact({...fact, verified: false, status: 'pending'}), false)
+  assert.equal(nextBookmarkIntent({...fact, verified: false, status: 'pending'}), true)
+  assert.equal(hasKnownBookmarkFact({...fact, fact_account_id: 'account-b', status: 'pending'}), false)
+  assert.equal(showsBookmarkFact({...fact, fact_account_id: 'account-b', status: 'pending'}), false)
+  assert.equal(nextBookmarkIntent({...fact, fact_account_id: 'account-b', status: 'pending'}), true)
   assert.equal(nextBookmarkIntent({...fact, verified: false, status: 'idle'}), true)
   assert.equal(nextBookmarkIntent({...fact, value: null}), true)
   assert.equal(nextBookmarkIntent(undefined), true)

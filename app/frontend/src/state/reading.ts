@@ -1,6 +1,44 @@
 import { api, url } from '../api.ts'
 import type { Anchor, PageBatch, PageData } from '../types.ts'
 export type ReadingOrder = 'sequential' | 'random'
+export const LEGACY_READING_ORDER_KEY = 'pixiv-local-reading-order'
+export const ORDINARY_READING_ORDER_KEY = 'pixiv-local-ordinary-reading-order'
+export const STREAM_READING_ORDER_KEY = 'pixiv-local-stream-reading-order'
+export type ReadingOrderStorage = Pick<Storage, 'getItem' | 'setItem'>
+
+export function normalizeReadingOrder(value: string | null | undefined): ReadingOrder {
+  return value === 'random' ? 'random' : 'sequential'
+}
+
+export function loadReadingOrders(
+  storage: ReadingOrderStorage | null = typeof localStorage !== 'undefined' ? localStorage : null,
+): { ordinary: ReadingOrder; stream: ReadingOrder } {
+  if (!storage) return { ordinary: 'sequential', stream: 'sequential' }
+  try {
+    const legacy = storage.getItem(LEGACY_READING_ORDER_KEY)
+    const ordinary = storage.getItem(ORDINARY_READING_ORDER_KEY)
+    const stream = storage.getItem(STREAM_READING_ORDER_KEY)
+    return {
+      ordinary: normalizeReadingOrder(ordinary !== null ? ordinary : legacy),
+      stream: normalizeReadingOrder(stream !== null ? stream : legacy),
+    }
+  } catch {
+    return { ordinary: 'sequential', stream: 'sequential' }
+  }
+}
+
+export function saveReadingOrder(
+  mode: 'ordinary' | 'stream',
+  order: ReadingOrder,
+  storage: ReadingOrderStorage | null = typeof localStorage !== 'undefined' ? localStorage : null,
+): void {
+  if (!storage) return
+  try {
+    storage.setItem(mode === 'ordinary' ? ORDINARY_READING_ORDER_KEY : STREAM_READING_ORDER_KEY, order)
+  } catch {
+    /* optional preference */
+  }
+}
 export interface ReadingVisit {session_id: string; total: number; page_total: number}
 export interface ReadingEntry {work_id: number; revision_id: string | null; work_index: number; page_count: number; total: number}
 export function startVisit(query: string, signal: AbortSignal) {

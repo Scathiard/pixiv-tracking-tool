@@ -6,7 +6,7 @@ import { positionKey } from '../positions.ts'
 import { CursorReading } from '../state/cursorReading.ts'
 import { readLibraryEntry, type GallerySeed } from '../state/libraryEntry.ts'
 import { ordinaryRandomNeighborPath, type CursorNeighbors, type OrdinaryReadingCache } from '../state/ordinaryReading.ts'
-import { expiredReadingVisit, releaseVisit, startVisit, visitPages, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
+import { expiredReadingVisit, loadReadingOrders, releaseVisit, startVisit, visitPages, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
 import {
   hasNewWorks,
   normalizeGalleryBatch,
@@ -138,7 +138,8 @@ export interface LifecycleControllerContext {
   ordinaryNeighbors: Ref<CursorNeighbors | null>
   readerReset: Ref<number>
   readingVisit: Ref<ReadingVisit | null>
-  readingOrder: Ref<ReadingOrder>
+  ordinaryReadingOrder: Ref<ReadingOrder>
+  streamReadingOrder: Ref<ReadingOrder>
   flowOrdinalKnown: Ref<boolean>
   readingEnded: Ref<boolean>
   navigationPhase: Ref<string>
@@ -301,7 +302,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
       if (match) {
         const id = Number(match[1])
         const revisionId = new URLSearchParams(query).get('revision_id')
-        if (ctx.readingOrder.value === 'random' && batch.total) {
+        if (ctx.ordinaryReadingOrder.value === 'random' && batch.total) {
           preparedVisit = await startVisit(seed.query, ticket.signal)
           const randomNeighborsPromise = api<CursorNeighbors>(
             ordinaryRandomNeighborPath(preparedVisit.session_id, id, 0),
@@ -326,14 +327,14 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
         await preparePageDisplay(openingDetail.pages[0], ticket.signal)
         openingAnchor = { work_id: id, work_index: 0, page: 0, index: 0, offset: 0 }
       } else if (path === '/flow' && batch.total) {
-        if (ctx.readingOrder.value === 'random') {
+        if (ctx.streamReadingOrder.value === 'random') {
           preparedVisit = await startVisit(seed.query, ticket.signal)
         } else {
           preparedFeed = new CursorReading(seed.query)
         }
         selectedBatch = preparedFeed
           ? await preparedFeed.load(0, 4, ticket.signal)
-          : await visitPages(preparedVisit!, ctx.readingOrder.value, 0, 4, ticket.signal)
+          : await visitPages(preparedVisit!, ctx.streamReadingOrder.value, 0, 4, ticket.signal)
         const first = selectedBatch.items[0]
         if (!first) throw new Error('当前范围已变化，请刷新图库')
         await preparePageDisplay(first, ticket.signal)
@@ -385,7 +386,7 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
           ctx.detailOrigin.value =
             origin.get('origin') === 'artists' ? 'artists' : origin.get('origin') === 'feed' ? 'feed' : 'gallery'
           ctx.originArtistId.value = Number(origin.get('origin_artist')) || null
-          const hasRandomRank = ctx.readingOrder.value === 'random' && preparedNeighbors?.work_index !== undefined
+          const hasRandomRank = ctx.ordinaryReadingOrder.value === 'random' && preparedNeighbors?.work_index !== undefined
           ctx.ordinaryRankKnown.value = hasRandomRank
           ctx.ordinaryRound.value = hasRandomRank ? (preparedNeighbors?.round ?? 0) : 0
           const resolvedWorkIndex = hasRandomRank ? preparedNeighbors!.work_index! : openingAnchor.work_index
@@ -677,7 +678,9 @@ export function createAppLifecycleController(ctx: LifecycleControllerContext) {
         ctx.continuous.value = false
         ctx.pageSize.value = Number(savedSize)
       }
-      ctx.readingOrder.value = localStorage.getItem('pixiv-local-reading-order') === 'random' ? 'random' : 'sequential'
+      const savedOrders = loadReadingOrders()
+      ctx.ordinaryReadingOrder.value = savedOrders.ordinary
+      ctx.streamReadingOrder.value = savedOrders.stream
     } catch {
       /* Defaults do not block local browsing. */
     }
