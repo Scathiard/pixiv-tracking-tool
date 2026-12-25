@@ -7,7 +7,7 @@ import {
   type CursorNeighbors,
   type OrdinaryTarget,
 } from '../state/ordinaryReading.ts'
-import { expiredReadingVisit, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
+import { expiredReadingVisit, saveReadingOrder, type ReadingOrder, type ReadingVisit } from '../state/reading.ts'
 import type { Section, Anchor, CursorGalleryBatch, Mode, PageBatch, PageData, PageLoader, WorkDetail } from '../types.ts'
 import { isOlderCatalogue } from '../types.ts'
 import type { Ref } from './galleryController.ts'
@@ -44,7 +44,7 @@ export interface ReaderControllerContext {
   ordinaryRound: Ref<number>
   ordinaryCursor: Ref<string | null>
   ordinaryNeighbors: Ref<CursorNeighbors | null>
-  readingOrder: Ref<ReadingOrder>
+  ordinaryReadingOrder: Ref<ReadingOrder>
   readingVisit: Ref<ReadingVisit | null>
   currentWork: Ref<WorkDetail | null>
   infoWork: Ref<WorkDetail | null>
@@ -110,7 +110,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
     adjacentPreload?.abort()
     const controller = (adjacentPreload = new AbortController())
     const query = ctx.scope.value
-    const visit = ctx.readingOrder.value === 'random' ? ctx.readingVisit.value : null
+    const visit = ctx.ordinaryReadingOrder.value === 'random' ? ctx.readingVisit.value : null
     // Only the two immediate neighbors; never recurse through their neighbors.
     for (const direction of ['previous', 'next'] as const) {
       const neighbor = neighbors[direction]
@@ -183,7 +183,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
             revision_id: ctx.currentWork.value.revision_id,
             round: ctx.ordinaryRound.value,
           }
-        } else if (Math.abs(difference) === 1 || ctx.readingOrder.value === 'random') {
+        } else if (Math.abs(difference) === 1 || ctx.ordinaryReadingOrder.value === 'random') {
           const neighbor = ctx.ordinaryNeighbors.value?.[direction]
           if (!neighbor) throw new Error(direction === 'next' ? '已到当前范围末尾' : '已到当前范围开头')
           target = {
@@ -219,7 +219,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
       const prefetchedOpening = ordinaryReading.readOpening(query, initialTargetId, initialRevision, ticket.signal)
       prefetchedOpening.catch(() => undefined)
       let neighbors: CursorNeighbors
-      if (ctx.readingOrder.value === 'random') {
+      if (ctx.ordinaryReadingOrder.value === 'random') {
         neighbors = await readRandomNeighborsWithRecovery(target.id, target.round ?? ctx.ordinaryRound.value, ticket.signal)
       } else {
         try {
@@ -286,7 +286,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
       if (!ticket.current()) return
       const previousMode = ctx.mode.value
       const previousRound = ctx.ordinaryRound.value
-      const isRandom = ctx.readingOrder.value === 'random'
+      const isRandom = ctx.ordinaryReadingOrder.value === 'random'
       const resolvedIndex = isRandom ? (neighbors.work_index ?? index) : index
       const nextRound = isRandom ? (neighbors.round ?? 0) : 0
       if (isRandom && previousMode === 'reader' && nextRound > previousRound) {
@@ -436,15 +436,11 @@ export function createReaderController(ctx: ReaderControllerContext) {
 
   async function changeOrdinaryOrder(value: string) {
     const order: ReadingOrder = value === 'random' ? 'random' : 'sequential'
-    if (order === ctx.readingOrder.value) return
+    if (order === ctx.ordinaryReadingOrder.value) return
     const work = ctx.currentWork.value
     if (!work || ctx.mode.value !== 'reader') {
-      ctx.readingOrder.value = order
-      try {
-        localStorage.setItem('pixiv-local-reading-order', order)
-      } catch {
-        /* optional preference */
-      }
+      ctx.ordinaryReadingOrder.value = order
+      saveReadingOrder('ordinary', order)
       return
     }
     const ticket = ctx.beginNavigation()
@@ -466,12 +462,8 @@ export function createReaderController(ctx: ReaderControllerContext) {
               ticket.signal,
             )
       if (!ticket.current() || ctx.mode.value !== 'reader' || ctx.currentWork.value?.id !== work.id) return
-      ctx.readingOrder.value = order
-      try {
-        localStorage.setItem('pixiv-local-reading-order', order)
-      } catch {
-        /* optional preference */
-      }
+      ctx.ordinaryReadingOrder.value = order
+      saveReadingOrder('ordinary', order)
       ctx.ordinaryNeighbors.value = neighbors
       if (order === 'random') {
         ctx.ordinaryRankKnown.value = true
@@ -498,7 +490,7 @@ export function createReaderController(ctx: ReaderControllerContext) {
 
   async function nextIdentity() {
     if (ctx.mode.value === 'reader' && ctx.currentWork.value) {
-      if (ctx.readingOrder.value === 'random' && ctx.readingVisit.value) {
+      if (ctx.ordinaryReadingOrder.value === 'random' && ctx.readingVisit.value) {
         const nearby = await ordinaryReading.readRandomNeighbors(
           ctx.readingVisit.value.session_id,
           ctx.currentWork.value.id,

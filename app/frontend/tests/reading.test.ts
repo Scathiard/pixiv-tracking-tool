@@ -1,6 +1,16 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {needsIdentityPrevious, RandomReadingPreparation, expiredReadingVisit, type ReadingVisit} from '../src/state/reading.ts'
+import {
+  LEGACY_READING_ORDER_KEY,
+  ORDINARY_READING_ORDER_KEY,
+  STREAM_READING_ORDER_KEY,
+  loadReadingOrders,
+  needsIdentityPrevious,
+  RandomReadingPreparation,
+  expiredReadingVisit,
+  saveReadingOrder,
+  type ReadingVisit,
+} from '../src/state/reading.ts'
 import type {PageData} from '../src/types.ts'
 const page = (changes: Partial<PageData>) => ({index: 2, page: 2, previous_work_index: 0, ...changes} as PageData)
 test('identity-rebased previous navigation resolves a distinct neighbor instead of current index zero', () => {
@@ -70,4 +80,41 @@ test('navigation cancellation and pause retain an in-flight shared random list',
   assert.equal(starts, 1)
   assert.equal(preparationAborted, false)
   assert.deepEqual(released, [])
+})
+
+test('ordinary and stream reading orders persist independently and migrate from legacy key when unset', () => {
+  const memoryStorage = (seed: Record<string, string> = {}) => {
+    const data = new Map(Object.entries(seed))
+    return {
+      data,
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => { data.set(key, value) },
+    }
+  }
+
+  // Empty defaults
+  const empty = memoryStorage()
+  assert.deepEqual(loadReadingOrders(empty), { ordinary: 'sequential', stream: 'sequential' })
+
+  // Legacy migration fallback when new keys are unset
+  const legacy = memoryStorage({ [LEGACY_READING_ORDER_KEY]: 'random' })
+  assert.deepEqual(loadReadingOrders(legacy), { ordinary: 'random', stream: 'random' })
+
+  // Saving stream order does not mutate ordinary order or legacy key
+  saveReadingOrder('stream', 'sequential', legacy)
+  assert.deepEqual(loadReadingOrders(legacy), { ordinary: 'random', stream: 'sequential' })
+  assert.equal(legacy.getItem(LEGACY_READING_ORDER_KEY), 'random')
+  assert.equal(legacy.getItem(STREAM_READING_ORDER_KEY), 'sequential')
+
+  // Saving ordinary order independently overrides legacy fallback
+  saveReadingOrder('ordinary', 'sequential', legacy)
+  assert.deepEqual(loadReadingOrders(legacy), { ordinary: 'sequential', stream: 'sequential' })
+  assert.equal(legacy.getItem(ORDINARY_READING_ORDER_KEY), 'sequential')
+
+  // Invalid stored values normalize safely to sequential
+  const invalid = memoryStorage({
+    [ORDINARY_READING_ORDER_KEY]: 'bogus',
+    [STREAM_READING_ORDER_KEY]: 'random',
+  })
+  assert.deepEqual(loadReadingOrders(invalid), { ordinary: 'sequential', stream: 'random' })
 })

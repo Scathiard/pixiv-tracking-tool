@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {stripTypeScriptTypes} from 'node:module'
 import vm from 'node:vm'
-import {acceptsBookmarkUpdate, nextBookmarkIntent} from '../src/state/bookmarkRules.ts'
+import {acceptsBookmarkUpdate, hasKnownBookmarkFact, nextBookmarkIntent} from '../src/state/bookmarkRules.ts'
 
 const initial = (id: number) => ({work_id: id, operation_id: null, status: 'confirmed', desired: null,
   value: false, confirmed_at: '2026-10-19T00:00:00Z', error: null, version: 1,
@@ -18,7 +18,7 @@ function fixture(api: Transport, write: Transport) {
   const context = vm.createContext({api, write, window, clearTimeout: window.clearTimeout,
     document: {hidden: false}, AbortController, Error,
     Date: class extends Date {static now() {return now}}, reactive: (value: unknown) => value,
-    acceptsBookmarkUpdate, nextBookmarkIntent, requestId: () => `request-${++nextRequest}`})
+    acceptsBookmarkUpdate, hasKnownBookmarkFact, nextBookmarkIntent, requestId: () => `request-${++nextRequest}`})
   const source = stripTypeScriptTypes(readFileSync(new URL('../src/state/bookmarks.ts', import.meta.url), 'utf8'))
     .replace(/^import .*$/gm, '').replace(/^export /gm, '')
   vm.runInContext(source + '\nglobalThis.subject = {ingestBookmark, syncBookmark, readBookmark, toggleBookmark, addBookmark, bookmarkState, bookmarkBusy, bookmarkWriting, resumeBookmarkPolling, refreshBookmark, cancelBookmarkRefresh, onBookmarkMessage, syncRecentBookmarks}', context)
@@ -150,4 +150,17 @@ test('ingestBookmark upgrades cached bookmark state when a newer server version 
   assert.equal(f.s.bookmarkState(5).value, true)
   f.s.ingestBookmark(5, {...initial(5), version: 1, value: false})
   assert.equal(f.s.bookmarkState(5).value, true)
+})
+
+test('clicking a verified bookmarked work while a background refresh is pending submits unbookmark', async () => {
+  const requests: any[] = []
+  const f = fixture(async () => new Promise(() => {}), async (path, body) => {
+    requests.push({path, body})
+    return {...initial(9), value: true, version: 3, status: 'pending', operation_id: 'op-9', kind: 'write', desired: false}
+  })
+  f.s.ingestBookmark(9, {...initial(9), value: true, verified: true, status: 'pending', kind: 'refresh', operation_id: 'refresh-9'})
+  await f.s.toggleBookmark(9)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/api/works/9/bookmark')
+  assert.equal(requests[0].body.desired, false)
 })

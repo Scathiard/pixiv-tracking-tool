@@ -4,11 +4,22 @@ export interface VersionedBookmark {
   account_epoch?: number; current_account_id?: string | null
 }
 export interface BookmarkFact {
+  local_unknown?: boolean
   value: boolean | null; verified: boolean; status: string
   fact_account_id: string | null; current_account_id: string | null
 }
+export function hasKnownBookmarkFact(state: BookmarkFact | undefined): boolean {
+  if (!state || typeof state.value !== 'boolean' || state.local_unknown) return false
+  if (state.status === 'confirmed') return true
+  if (state.status === 'pending' || state.status === 'failed') {
+    return state.verified === true && (
+      state.current_account_id == null || state.fact_account_id === state.current_account_id
+    )
+  }
+  return false
+}
 export function showsBookmarkFact(state: BookmarkFact | undefined): boolean {
-  return state?.value === true && state.status === 'confirmed'
+  return hasKnownBookmarkFact(state) && state!.value === true
 }
 export function nextBookmarkIntent(state: BookmarkFact | undefined): boolean {
   return !showsBookmarkFact(state)

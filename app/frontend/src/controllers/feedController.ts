@@ -7,6 +7,7 @@ import {
   needsIdentityPrevious,
   RandomReadingPreparation,
   releaseVisit,
+  saveReadingOrder,
   visitPages,
   type ReadingOrder,
   type ReadingVisit,
@@ -37,7 +38,8 @@ export interface FeedControllerContext {
   initialAnchor: Ref<Anchor | null>
   currentAnchor: Ref<Anchor | null>
   readingVisit: Ref<ReadingVisit | null>
-  readingOrder: Ref<ReadingOrder>
+  streamReadingOrder: Ref<ReadingOrder>
+  ordinaryReadingOrder: Ref<ReadingOrder>
   flowOrdinalKnown: Ref<boolean>
   readingEnded: Ref<boolean>
   readerReset: Ref<number>
@@ -63,6 +65,7 @@ export function createFeedController(ctx: FeedControllerContext) {
   let randomWarmTimer = 0
   let randomWarm: AbortController | null = null
   let randomLocation: { session: string; work: number; anchor: Anchor } | null = null
+  const activeReadingOrder = () => (ctx.mode.value === 'feed' ? ctx.streamReadingOrder.value : ctx.ordinaryReadingOrder.value)
 
   function setCursorFeed(feed: CursorReading | null) {
     cursorFeed = feed
@@ -109,7 +112,7 @@ export function createFeedController(ctx: FeedControllerContext) {
     if (
       ctx.section.value !== 'library' ||
       ctx.mode.value === 'gallery' ||
-      ctx.readingOrder.value !== 'sequential' ||
+      activeReadingOrder() !== 'sequential' ||
       ctx.pending.value ||
       ctx.readerActivity.value.phase ||
       document.visibilityState !== 'visible'
@@ -135,7 +138,7 @@ export function createFeedController(ctx: FeedControllerContext) {
           if (!controller.signal.aborted && expiredReadingVisit(failure)) {
             randomPreparation.clear()
             randomLocation = null
-            if (ctx.readingOrder.value === 'sequential' && ctx.readingVisit.value) {
+            if (activeReadingOrder() === 'sequential' && ctx.readingVisit.value) {
               releaseVisit(ctx.readingVisit.value)
               ctx.readingVisit.value = null
             }
@@ -183,7 +186,7 @@ export function createFeedController(ctx: FeedControllerContext) {
   function createStreamSource(
     feed: CursorReading | null = cursorFeed,
     visit: ReadingVisit | null = ctx.readingVisit.value,
-    order: ReadingOrder = ctx.readingOrder.value,
+    order: ReadingOrder = ctx.streamReadingOrder.value,
     query: string = ctx.scope.value,
     ordinalKnown = ctx.flowOrdinalKnown.value,
   ): StreamSource {
@@ -264,7 +267,7 @@ export function createFeedController(ctx: FeedControllerContext) {
 
   function createFeedLoader(): PageLoader {
     const visit = ctx.readingVisit.value
-    const order = ctx.readingOrder.value
+    const order = ctx.streamReadingOrder.value
     const feed = cursorFeed!
     return order === 'sequential'
       ? (offset, limit, signal) => feed.load(offset, limit, signal)
@@ -310,7 +313,7 @@ export function createFeedController(ctx: FeedControllerContext) {
           : null
       let first: PageData | undefined
       let selectedBatch: PageBatch | null = null
-      if (ctx.readingOrder.value === 'random') {
+      if (ctx.streamReadingOrder.value === 'random') {
         const result = await randomTarget(selected, ticket.signal)
         first = result.first
         selectedBatch = result.batch
@@ -328,7 +331,7 @@ export function createFeedController(ctx: FeedControllerContext) {
       const found = { work_id: first.work_id, page: first.page, index: first.index, work_index: first.work_index }
       if (!ticket.current()) return
       cursorFeed = prepared
-      ctx.flowOrdinalKnown.value = !selected || ctx.readingOrder.value === 'random'
+      ctx.flowOrdinalKnown.value = !selected || ctx.streamReadingOrder.value === 'random'
       ctx.cursorExpired.value = false
       ctx.initialAnchor.value = { ...found, offset: 0 }
       ctx.currentAnchor.value = ctx.initialAnchor.value
@@ -350,7 +353,7 @@ export function createFeedController(ctx: FeedControllerContext) {
   }
 
   async function recoverFeed(page: PageData | null) {
-    if (ctx.readingOrder.value !== 'sequential') return
+    if (ctx.streamReadingOrder.value !== 'sequential') return
     ctx.navigationPhase.value = '正在恢复当前位置…'
     const ticket = ctx.beginNavigation()
     ctx.pending.value = true
@@ -376,7 +379,7 @@ export function createFeedController(ctx: FeedControllerContext) {
 
   async function changeReadingOrder(value: string) {
     const order: ReadingOrder = value === 'random' ? 'random' : 'sequential'
-    if (order === ctx.readingOrder.value) return
+    if (order === ctx.streamReadingOrder.value) return
     const page = ctx.activePage.value
     const offset = ctx.currentAnchor.value?.offset || 0
     const ticket = ctx.beginNavigation()
@@ -409,12 +412,8 @@ export function createFeedController(ctx: FeedControllerContext) {
       if (!ticket.current()) return
       cursorFeed = prepared
       ctx.flowOrdinalKnown.value = order === 'random'
-      ctx.readingOrder.value = order
-      try {
-        localStorage.setItem('pixiv-local-reading-order', order)
-      } catch {
-        /* optional preference */
-      }
+      ctx.streamReadingOrder.value = order
+      saveReadingOrder('stream', order)
       ctx.initialAnchor.value = anchor
       ctx.readerReset.value++
       ctx.readingEnded.value = false
@@ -428,7 +427,7 @@ export function createFeedController(ctx: FeedControllerContext) {
 
   function focused(page: PageData, anchor: Anchor) {
     if (ctx.streamInitialOpening.value?.sessionKey === ctx.sessionKey.value) ctx.streamInitialOpening.value = null
-    if (ctx.mode.value === 'feed' && ctx.readingOrder.value === 'sequential') cursorFeed?.remember([page])
+    if (ctx.mode.value === 'feed' && ctx.streamReadingOrder.value === 'sequential') cursorFeed?.remember([page])
     const changedWork = ctx.activePage.value?.work_id !== page.work_id
     if (ctx.mode.value === 'feed' && (page.round || 0) > (ctx.activePage.value?.round || 0)) {
       ctx.message('新一轮随机阅览')
@@ -443,14 +442,14 @@ export function createFeedController(ctx: FeedControllerContext) {
   async function nextFeedIdentity(readNeighbors: (id: number, cursor?: string) => Promise<CursorNeighbors>) {
     const page = ctx.activePage.value
     if (!page) return null
-    if (ctx.readingOrder.value === 'sequential') {
+    if (ctx.streamReadingOrder.value === 'sequential') {
       const nearby = await readNeighbors(page.work_id, page.work_cursor)
       const chosen = nearby.next || nearby.previous
       return chosen ? { id: chosen.work_id, round: 0 } : null
     }
     const batch = await visitPages(
       ctx.readingVisit.value!,
-      ctx.readingOrder.value,
+      ctx.streamReadingOrder.value,
       page.next_work_index,
       1,
       new AbortController().signal,
@@ -460,7 +459,7 @@ export function createFeedController(ctx: FeedControllerContext) {
   }
 
   async function continueFeedAfterRemoval(next: { id: number; round: number }) {
-    if (ctx.readingOrder.value === 'random') {
+    if (ctx.streamReadingOrder.value === 'random') {
       const ticket = ctx.beginNavigation()
       const found = await locateVisit(ctx.readingVisit.value!, next.id, 'random', next.round, ticket.signal)
       if (!ticket.current()) return
